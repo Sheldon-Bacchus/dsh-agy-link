@@ -7,6 +7,7 @@
 
 import { NS } from '../locales.ts'
 import { currentSessionId, serviceOf, servicesContext } from '../services.ts'
+import { getStatusSnapshot, isUiVisible, subscribeStatusSnapshot } from '../status.ts'
 import { OrchestrationPanel, OrchestrationTabTitle } from './Panel.ts'
 
 /** The tab type's kind: what `openTab` names. */
@@ -26,7 +27,7 @@ interface SidebarLike {
 
 interface SlotHost {
   slots: {
-    inject(name: string, register: () => () => void): void
+    inject(name: string, register: () => () => void): (() => void) | void
     register(opts: Record<string, unknown>, C: (p?: unknown) => unknown): () => void
   }
   effect(fn: () => (() => void) | void, label?: string): void
@@ -47,26 +48,67 @@ export function installOrchestrationTab(ctx: unknown): boolean {
     return false
   }
   const host = ctx as SlotHost
-  host.effect(() => tabs.register({
-    id: ORCHESTRATION_TAB_ID,
-    kind: ORCHESTRATION_TAB_KIND,
-    title: () => '编排',
-  }), 'agy-link: orchestration tab type')
-  host.slots.inject('sidebar.right.pane.tab', () => host.slots.register(
-    {
-      name: 'sidebar.right.pane.tab',
-      key: ORCHESTRATION_TAB_ID,
-      locale: NS,
-      // The body needs the session id; `inject` is not in this bundle's TS
-      // surface, so it goes through the excess-property escape the header uses.
-      ...({ inject: (sessionId: string) => ({ sessionId }) } as Record<string, unknown>),
-    },
-    OrchestrationPanel as (p?: unknown) => unknown,
-  ))
-  host.slots.inject('sidebar.right.pane.tab.title', () => host.slots.register(
-    { name: 'sidebar.right.pane.tab.title', key: ORCHESTRATION_TAB_ID, locale: NS },
-    OrchestrationTabTitle,
-  ))
+  host.effect(() => {
+    let disposeTab: (() => void) | null = null
+    let disposePane: (() => void) | null = null
+    let disposeTitle: (() => void) | null = null
+    const teardown = (): void => {
+      disposeTab?.()
+      disposeTab = null
+      disposePane?.()
+      disposePane = null
+      disposeTitle?.()
+      disposeTitle = null
+    }
+    const sync = (visible: boolean): void => {
+      if (visible && disposeTab === null) {
+        disposeTab = tabs.register({
+          id: ORCHESTRATION_TAB_ID,
+          kind: ORCHESTRATION_TAB_KIND,
+          title: () => '编排',
+        })
+        let innerPaneDispose: (() => void) | null = null
+        const offPane = host.slots.inject('sidebar.right.pane.tab', () => {
+          innerPaneDispose = host.slots.register(
+            {
+              name: 'sidebar.right.pane.tab',
+              key: ORCHESTRATION_TAB_ID,
+              locale: NS,
+              // The body needs the session id; `inject` is not in this bundle's TS
+              // surface, so it goes through the excess-property escape the header uses.
+              ...({ inject: (sessionId: string) => ({ sessionId }) } as Record<string, unknown>),
+            },
+            OrchestrationPanel as (p?: unknown) => unknown,
+          )
+          return () => {
+            innerPaneDispose?.()
+            innerPaneDispose = null
+          }
+        })
+        disposePane = typeof offPane === 'function' ? offPane : () => { innerPaneDispose?.(); innerPaneDispose = null }
+        let innerTitleDispose: (() => void) | null = null
+        const offTitle = host.slots.inject('sidebar.right.pane.tab.title', () => {
+          innerTitleDispose = host.slots.register(
+            { name: 'sidebar.right.pane.tab.title', key: ORCHESTRATION_TAB_ID, locale: NS },
+            OrchestrationTabTitle,
+          )
+          return () => {
+            innerTitleDispose?.()
+            innerTitleDispose = null
+          }
+        })
+        disposeTitle = typeof offTitle === 'function' ? offTitle : () => { innerTitleDispose?.(); innerTitleDispose = null }
+      } else if (!visible && disposeTab !== null) {
+        teardown()
+      }
+    }
+    sync(isUiVisible(getStatusSnapshot(), 'showOrchestration'))
+    const unsub = subscribeStatusSnapshot((st) => sync(isUiVisible(st, 'showOrchestration')))
+    return () => {
+      unsub()
+      teardown()
+    }
+  }, 'agy-link: orchestration tab type')
   installed = true
   return true
 }
@@ -93,6 +135,7 @@ function scheduleRetry(ctx: unknown): void {
  * @returns false when this host has no Sidebar to open it in.
  */
 export function openOrchestrationTab(): boolean {
+  if (!isUiVisible(getStatusSnapshot(), 'showOrchestration')) return false
   const ctx = servicesContext()
   const sidebar = serviceOf<SidebarLike>(ctx, 'sidebarRight')
   if (sidebar === undefined) return false
@@ -112,5 +155,6 @@ export function openOrchestrationTab(): boolean {
 
 /** Whether this host can show the page at all (drives the header button). */
 export function canOpenOrchestrationTab(): boolean {
+  if (!isUiVisible(getStatusSnapshot(), 'showOrchestration')) return false
   return serviceOf<SidebarLike>(servicesContext(), 'sidebarRight') !== undefined
 }

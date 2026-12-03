@@ -17,9 +17,12 @@ const ReactDOMClient = nodeRequire('react-dom/client') as any
 const testUtils = nodeRequire('react-dom/test-utils') as any
 
 import { setServicesContext } from '../../src/client/services.ts'
+import { disposeStatusPolling, publishStatusSnapshot, type StatusPayload } from '../../src/client/status.ts'
+import { createSessionStatus } from '../../src/client/sections/SessionStatus.ts'
+import { installOrchestrationTab } from '../../src/client/orchestration/tab.ts'
 import { OrchestrationButton } from '../../src/client/sections/OrchestrationButton.ts'
 import { SubagentControl, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
-import { OrchestrationPanel } from '../../src/client/orchestration/Panel.ts'
+import { OrchestrationPanel, OrchestrationTabTitle } from '../../src/client/orchestration/Panel.ts'
 import { resetOrchestrationDataForTests, UNAVAILABLE_AFTER_FAILURES } from '../../src/client/orchestration/data.ts'
 import type { OrchestrationSnapshot } from '../../src/client/orchestration/types.ts'
 
@@ -69,6 +72,7 @@ afterEach(async () => {
   for (const root of mountedRoots.splice(0)) {
     try { await act(() => { root.unmount() }) } catch { /* already unmounted */ }
   }
+  disposeStatusPolling()
   restore()
 })
 
@@ -152,6 +156,66 @@ test('header: without a right Sidebar there is no 编排 chip and the count pill
   await view.unmount()
 })
 
+const backgroundTask = (id: string): SubagentItem => ({
+  conversationId: 'task:' + id, role: 'Background Task', typeName: 'Background Task', running: true,
+  lastAction: 'run_command: npm test', startedAt: 1_000, lastAt: 2_000,
+})
+
+test('header: a Background Task is never counted or listed as a subagent (issue #258)', async () => {
+  installDom()
+  setServicesContext({})
+  stubFetch(() => ({ ok: false, status: 404, json: async () => ({}) }))
+
+  const onlyBackground = await mount(h(SubagentControl, {
+    t: ((k: string) => k) as never,
+    items: [backgroundTask('a'), backgroundTask('b')],
+  }))
+  assert.equal(onlyBackground.container.querySelector('.agy-subagent-chain'), null, 'background run_command logs must not become a subagent pill')
+  await onlyBackground.unmount()
+
+  const mixed = await mount(h(SubagentControl, {
+    t: ((k: string) => k) as never,
+    items: [running('a'), backgroundTask('b'), backgroundTask('c')],
+  }))
+  const pill = mixed.container.querySelector('.agy-subagent-chain') as HTMLElement | null
+  assert.ok(pill, 'a real subagent still opens the pill')
+  assert.match(pill!.textContent ?? '', /1/, 'only the real subagent is counted')
+  await act(() => { pill!.click() })
+  const dialog = document.querySelector('[role="dialog"]') as HTMLElement | null
+  assert.ok(dialog, 'the popover opens')
+  assert.equal(dialog!.textContent?.includes('Background Task'), false, 'background work is not listed as a subagent')
+  await mixed.unmount()
+})
+
+test('header: only the pill filters Background Task; the 编排 chip keeps the raw pre-snapshot count (issue #258)', async () => {
+  installDom()
+  setServicesContext({ sidebarRight: { openTab: () => {} } })
+  stubFetch(() => ({ ok: false, status: 404, json: async () => ({}) }))
+  publishStatusSnapshot({
+    showHeaderBadge: true,
+    showOrchestration: true,
+    nativeSubagents: true,
+    subagents: [{
+      session: 's1', total: 2, running: 2,
+      items: [
+        { role: 'Builder', lastAction: 'building', running: true, typeName: 'godot-game-builder', conversationId: 'sub-1' },
+        { role: 'Background Task', lastAction: 'run_command: npm test', running: true, typeName: 'Background Task', conversationId: 'task:7' },
+      ],
+    }],
+  } as unknown as StatusPayload)
+  const AgySessionStatus = createSessionStatus(
+    { subscribe: () => () => {}, bind: () => (k: string) => k } as never,
+    () => null,
+  )
+  const view = await mount(h(AgySessionStatus, { sessionId: 's1' }))
+  const chip = view.container.querySelector('.agy-orchestration-btn') as HTMLElement | null
+  assert.ok(chip, 'the 编排 chip renders on a host with a right Sidebar')
+  assert.match(chip!.textContent ?? '', /2/, 'the degraded chip count stays on the /orchestration snapshot terms (background work included)')
+  assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'the chip is the one entry on this host')
+  await view.unmount()
+  publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: true })
+})
+
 test('header: once a snapshot arrives the chip names the seat and shows the larger running count', async () => {
   installDom()
   setServicesContext({ sidebarRight: { openTab: () => {} } })
@@ -182,7 +246,8 @@ test('page: a host without the route gets an explanation instead of an endless s
       t.mock.timers.tick(5_000)
       await act(async () => { await wait(5) })
     }
-    assert.equal(urls.length, UNAVAILABLE_AFTER_FAILURES, 'one request per poll')
+    const orchUrls = urls.filter((u) => u.includes('/orchestration'))
+    assert.equal(orchUrls.length, UNAVAILABLE_AFTER_FAILURES, 'one request per poll')
     const text = view.container.textContent ?? ''
     assert.match(text, /读取编排状态失败/)
     assert.match(text, /重启 DSH/)
@@ -213,4 +278,68 @@ test('page: a host that answers renders the snapshot at once', async () => {
   assert.equal(text.includes('正在读取编排状态'), false)
   assert.match(text, /orchestrator neon/)
   await view.unmount()
+})
+
+test('showOrchestration=false hides the 编排 chip, unregisters the sidebar tab, and keeps SubagentControl fallback', async () => {
+  installDom()
+  const registeredTabs = new Set<string>()
+  const injectedSlots = new Set<string>()
+  const cleanups: Array<() => void> = []
+  const ctx = {
+    sidebarRight: { openTab: () => {} },
+    sidebarRightTabs: {
+      register: (def: { id: string }) => {
+        registeredTabs.add(def.id)
+        return () => { registeredTabs.delete(def.id) }
+      },
+    },
+    effect: (fn: () => (() => void) | void) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+    },
+    slots: {
+      inject: (name: string, register: () => () => void) => {
+        injectedSlots.add(name)
+        const off = register()
+        return () => {
+          injectedSlots.delete(name)
+          off()
+        }
+      },
+      register: () => () => {},
+    },
+  }
+  setServicesContext(ctx)
+  stubFetch(() => ({ ok: false, status: 404, json: async () => ({}) }))
+
+  try {
+    publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: false })
+    assert.equal(installOrchestrationTab(ctx), true)
+    assert.equal(registeredTabs.has('agy-link-orchestration'), false, 'tab must not register when showOrchestration=false')
+    assert.equal(injectedSlots.size, 0, 'sidebar pane/title slots must not inject when showOrchestration=false')
+
+    const view = await mount(h('div', null,
+      h(OrchestrationButton, { t: ((k: string) => k) as never, sessionId: 's1', liveRunning: 2 }),
+      h(SubagentControl, { t: ((k: string) => k) as never, items: [running('a'), running('b')] }),
+      h(OrchestrationPanel, { sessionId: 's1' }),
+      h(OrchestrationTabTitle),
+    ))
+    assert.equal(view.container.querySelector('.agy-orchestration-btn'), null, 'chip hidden when showOrchestration=false')
+    assert.ok(view.container.querySelector('.agy-subagent-chain'), 'subagent pill fallback stays available')
+    assert.equal(view.container.textContent?.includes('本轮还没有编排数据'), false, 'panel body must stay blank when disabled')
+    assert.equal(view.container.textContent?.includes('编排'), false, 'tab title must stay blank when disabled')
+
+    await act(async () => {
+      publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: true })
+      await Promise.resolve()
+    })
+    assert.equal(registeredTabs.has('agy-link-orchestration'), true, 'turning showOrchestration back on registers the tab')
+    assert.equal(injectedSlots.has('sidebar.right.pane.tab'), true)
+    assert.equal(injectedSlots.has('sidebar.right.pane.tab.title'), true)
+    await view.unmount()
+  } finally {
+    for (const dispose of cleanups.reverse()) dispose()
+    publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: true })
+    disposeStatusPolling()
+  }
 })

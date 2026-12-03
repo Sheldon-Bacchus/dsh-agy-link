@@ -25,6 +25,20 @@ export interface SubagentItem {
 	lastAt: number
 }
 
+/**
+ * `TaskActivityTracker` folds `run_command` background jobs into the same
+ * snapshot as real subagents (`task:<id>` / `Background Task`). They are not
+ * subagents: the header pill must never count, list or announce them (#258).
+ * Missing fields (older host payloads) are kept, never dropped.
+ */
+export function filterVisibleSubagentItems<T extends object>(items: readonly T[]): T[] {
+	return items.filter((it) => {
+		const candidate = it as { conversationId?: unknown; typeName?: unknown }
+		const id = typeof candidate.conversationId === 'string' ? candidate.conversationId : ''
+		return !id.startsWith('task:') && candidate.typeName !== 'Background Task'
+	})
+}
+
 export interface DurationWords {
 	day: string
 	hour: string
@@ -133,7 +147,9 @@ export function SubagentControl(props: {
 	t: (key: string, vars?: Record<string, string | number>) => string
 	items: readonly SubagentItem[]
 }): unknown {
-	const { t, items } = props
+	const { t } = props
+	// Background `run_command` logs share this snapshot but are not subagents.
+	const items = filterVisibleSubagentItems(props.items)
 	const [open, setOpen] = useState(false)
 	const [, setTick] = useState(0)
 	const triggerRef = useRef<HTMLElement | null>(null)

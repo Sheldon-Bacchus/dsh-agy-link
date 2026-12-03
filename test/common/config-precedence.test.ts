@@ -84,20 +84,24 @@ test('selectedModels accepts string arrays, drops junk, and env wins as a comma 
   assert.deepEqual(resolveConfig({ selectedModels: ['entry-model'] }, { DSH_AGY_SELECTED_MODELS: ' , ' }, {}).selectedModels, ['entry-model'])
 })
 
-test('showHeaderBadge and showTranslateAction default to true, accept overrides and env (issue #105)', () => {
+test('showHeaderBadge, showTranslateAction, and showOrchestration default to true, accept overrides and env (issue #105)', () => {
   assert.equal(defaultConfig().showHeaderBadge, true)
   assert.equal(defaultConfig().showTranslateAction, true)
+  assert.equal(defaultConfig().showOrchestration, true)
 
-  const hiddenBoth = resolveConfig({ showHeaderBadge: false, showTranslateAction: false }, {}, {})
+  const hiddenBoth = resolveConfig({ showHeaderBadge: false, showTranslateAction: false, showOrchestration: false }, {}, {})
   assert.equal(hiddenBoth.showHeaderBadge, false)
   assert.equal(hiddenBoth.showTranslateAction, false)
+  assert.equal(hiddenBoth.showOrchestration, false)
 
-  const envOverride = resolveConfig({}, { DSH_AGY_SHOW_HEADER_BADGE: 'off', DSH_AGY_SHOW_TRANSLATE_ACTION: 'false' }, {})
+  const envOverride = resolveConfig({}, { DSH_AGY_SHOW_HEADER_BADGE: 'off', DSH_AGY_SHOW_TRANSLATE_ACTION: 'false', DSH_AGY_SHOW_ORCHESTRATION: 'false' }, {})
   assert.equal(envOverride.showHeaderBadge, false)
   assert.equal(envOverride.showTranslateAction, false)
+  assert.equal(envOverride.showOrchestration, false)
 
-  const overrideWins = resolveConfig({ showHeaderBadge: false }, {}, { showHeaderBadge: true })
+  const overrideWins = resolveConfig({ showHeaderBadge: false, showOrchestration: false }, {}, { showHeaderBadge: true, showOrchestration: true })
   assert.equal(overrideWins.showHeaderBadge, true)
+  assert.equal(overrideWins.showOrchestration, true)
 })
 
 test('translateDisplay defaults to card; every layer can choose replace; junk keeps the default', () => {
@@ -243,4 +247,46 @@ test('bridge scope honors environment, runtime overrides and entry configuration
   assert.equal(cfg.mcpBridgeScope, 'host-only')
   assert.equal(cfg.mcpBridge, false)
   assert.equal(resolveConfig(host, { DSH_AGY_MCP_BRIDGE_SCOPE: 'invalid' }, { mcpBridgeScope: true }).mcpBridgeScope, 'host-only')
+})
+
+test('issue #258: nativeSubagents defaults to true and every layer can switch it off', () => {
+  // Opt-out, like showOrchestration: an upgrade must not silently start blocking
+  // the AGY-native subagents an existing install relies on.
+  assert.equal(defaultConfig().nativeSubagents, true)
+  assert.equal(resolveConfig({}, {}, {}).nativeSubagents, true)
+  assert.equal(resolveConfig({ nativeSubagents: false }, {}, {}).nativeSubagents, false)
+  assert.equal(resolveConfig({}, {}, { nativeSubagents: false }).nativeSubagents, false, 'runtime overrides win over the entry config')
+  assert.equal(resolveConfig({}, { DSH_AGY_NATIVE_SUBAGENTS: 'off' }, {}).nativeSubagents, false)
+  assert.equal(resolveConfig({}, { DSH_AGY_NATIVE_SUBAGENTS: '0' }, {}).nativeSubagents, false)
+  assert.equal(
+    resolveConfig({ nativeSubagents: false }, { DSH_AGY_NATIVE_SUBAGENTS: 'on' }, {}).nativeSubagents,
+    true,
+    'env wins last (ADR-13)',
+  )
+  assert.equal(
+    resolveConfig({}, { DSH_AGY_NATIVE_SUBAGENTS: 'garbage' }, {}).nativeSubagents,
+    true,
+    'junk never corrupts the config',
+  )
+})
+
+test('printTimeout, printTimeoutMs, agyIdleKillMs and agyReaper resolve defaults, overrides and env', () => {
+  const def = defaultConfig()
+  assert.equal(def.printTimeout, '60m')
+  assert.equal(def.printTimeoutMs, 3_600_000)
+  assert.equal(def.agyIdleKillMs, 1_200_000)
+  assert.equal(def.agyReaper, true)
+
+  assert.equal(resolveConfig({ printTimeout: '90m' }, {}, {}).printTimeoutMs, 5_400_000)
+  assert.equal(resolveConfig({ printTimeoutMs: 1_800_000 }, {}, {}).printTimeout, '30m')
+  assert.equal(resolveConfig({}, { DSH_AGY_PRINT_TIMEOUT: '45m' }, {}).printTimeout, '45m')
+  assert.equal(resolveConfig({}, { DSH_AGY_PRINT_TIMEOUT: '45m' }, {}).printTimeoutMs, 2_700_000)
+  assert.equal(resolveConfig({}, { DSH_AGY_PRINT_TIMEOUT_MS: '600000' }, {}).printTimeout, '10m')
+  assert.equal(resolveConfig({}, { DSH_AGY_IDLE_KILL_MS: '0', DSH_AGY_REAPER: 'false' }, {}).agyIdleKillMs, 0)
+  assert.equal(resolveConfig({}, { DSH_AGY_IDLE_KILL_MS: '0', DSH_AGY_REAPER: 'false' }, {}).agyReaper, false)
+
+  const invalid = resolveConfig({}, { DSH_AGY_PRINT_TIMEOUT_MS: '-1', DSH_AGY_IDLE_KILL_MS: '-5', DSH_AGY_REAPER: 'bogus' }, {})
+  assert.equal(invalid.printTimeoutMs, 3_600_000)
+  assert.equal(invalid.agyIdleKillMs, 1_200_000)
+  assert.equal(invalid.agyReaper, true)
 })

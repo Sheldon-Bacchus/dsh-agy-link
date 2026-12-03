@@ -3,6 +3,7 @@
 // suspends the `root agent idle` reaper while a subagent wake-up is pending
 // (#124). Extracted from attempt.ts so that file stays a coherent recorder.
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
+import { parsePrintTimeoutMinutes } from '../common/config.ts'
 import type { RunningProcess } from '../host/runner.ts'
 
 export interface ToolWatchdog {
@@ -57,10 +58,7 @@ function resolveWatchdogBudgets(cfg: PluginConfig, isBackgroundAux = false) {
     }
   }
   const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0
-  let printTimeoutMinutes = Math.max(
-    longToolIdleMinutes > 0 ? longToolIdleMinutes : Math.ceil(cfg.timeoutMs / 60_000),
-    Math.ceil(cfg.timeoutMs / 60_000),
-  )
+  let printTimeoutMinutes = parsePrintTimeoutMinutes(cfg.printTimeout, cfg.printTimeoutMs, 60)
   if (cfg.maxTurnMinutes > 0 && printTimeoutMinutes > cfg.maxTurnMinutes) {
     printTimeoutMinutes = cfg.maxTurnMinutes
   }

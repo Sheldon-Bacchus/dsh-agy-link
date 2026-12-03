@@ -21,7 +21,7 @@ import { h, useEffect, useRef, useState } from '../react.ts';
 import { useSessionView } from '../session-view.ts';
 import { isUiVisible, useAgyStatus } from '../status.ts';
 import { Button } from '../ui/Button.ts';
-import { SubagentControl } from './SubagentPanel.ts';
+import { filterVisibleSubagentItems, SubagentControl } from './SubagentPanel.ts';
 import { OrchestrationButton } from './OrchestrationButton.ts';
 import { accountDisplayAlias, type AliasTranslator } from './account-alias.ts';
 import { agyModalStore, modalHostManager, Modal, portalToBody } from '../ui/Modal.ts';
@@ -142,9 +142,14 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 
 	const pool = status?.pool;
 	// Live agy-internal subagents for THIS session (injected by the header slot).
-	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: Array<{ role: string; lastAction: string; running: boolean }> }> })?.subagents ?? [];
+	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: Array<{ role: string; lastAction: string; running: boolean; typeName?: string; conversationId?: string }> }> })?.subagents ?? [];
 	const mySubs = sessionId !== '' ? subSessions.find((s) => s.session === sessionId) : undefined;
-	const subItems = mySubs?.items ?? [];
+	// Keep BOTH counts, deliberately: the `/orchestration` snapshot counts
+	// background tasks as running work, so the chip's degraded (pre-snapshot)
+	// count must use the same raw list or it shows 0 and then jumps when the
+	// snapshot lands. Only the subagent pill is filtered (#258).
+	const rawSubItems = mySubs?.items ?? [];
+	const visibleSubItems = filterVisibleSubagentItems(rawSubItems);
 	const accounts = pool?.accounts ?? [];
 	const now = Date.now();
 	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now });
@@ -192,10 +197,14 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 			? h('span', { className: 'agy-session-status-label', style: { color: pctColor, fontWeight: 700, fontSize: '10.5px' } }, `${activePct}%`)
 			: null,
 	);
+	const showOrchestration = isUiVisible(status, 'showOrchestration');
+	// Opt-out capability gate: with agy's own subagents blocked, the pill has
+	// nothing truthful to show, so it goes away with them (issue #258).
+	const showNativeSubagents = isUiVisible(status, 'nativeSubagents');
 	return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
 		badge,
-		h(OrchestrationButton, { t, sessionId, liveRunning: subItems.filter((i) => i.running).length }),
-		h(SubagentControl, { t, items: subItems }),
+		showOrchestration ? h(OrchestrationButton, { t, sessionId, liveRunning: rawSubItems.filter((i) => i.running).length }) : null,
+		showNativeSubagents ? h(SubagentControl, { t, items: visibleSubItems }) : null,
 	);
 }
 

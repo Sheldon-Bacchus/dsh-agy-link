@@ -34,7 +34,7 @@ createAttemptRecorder(deps, cfg, account, initialConversationId)   src/provider/
 
 - **增量 tail、UTF-8 跨块安全与续接历史隔离**：每个子代理（以及父对话自身日志 `pollParentTranscript()`）记录 `offset` / `rest` 与 `StringDecoder('utf8')`，按实际 `bytesRead` 切片解码，防止多字节中文在 500ms 轮询边界被截断成乱码或混入未初始化内存。当续接已有会话（无论 `initialConversationId` 在 `start()` 时已就绪还是通过 `setConversationId()` 滞后到达）时，`baselineExisting()` 将父对话日志、既有子代理描述符与 `transcript.jsonl` 基线定在当前状态与末尾字节（EOF），**绝不把历史 `SUBAGENT_STATE_ALIVE` 或历史 `SYSTEM_MESSAGE` 报错残留误报为本轮事件或重复触发切号**；本轮新产生的文件或追加的新行正常从新增处发出。
 - **状态一致性与子代理配额信号来源校验**：仅当描述符 `state` 为空或 `SUBAGENT_STATE_ALIVE` 时才宣告「已启动协同专员」；若首次发现已是非活跃态（如 `SUBAGENT_STATE_KILLED`），改发「未保持运行」且不误报启动。运行中若描述符转为终止态或 `transcript.jsonl` 记录 `ERROR`/`CANCELED`/`FAILED`，立即发出对应「已停止」/「执行异常/中止」状态提示并停止继续轮询该子代理。识别子代理硬配额耗尽并回调 `onQuotaExhausted` 时**必须满足严格来源约束**（仅限父日志 `source === 'SYSTEM' && type === 'SYSTEM_MESSAGE'` 中的 `The subagent ... encountered an error`，或子代理 `ERROR`/`FAILED` 步中非 `Command exited with code` 的权威配额信号），且忽略 ≤30s `RATE_LIMIT_EXCEEDED` 突发与 `TOS_VIOLATION`；`CANCELED` 工具状态在解析与 `EventMapper`/`ToolWatchdog` 中按失败收口，不悬空。
-- **去重**：`seenStepKeys` 按 `subagent-<cid>-<stepIdx>-tc-<i>` 与状态键去重；`polling` 标志阻止 tick 重叠。
+- **去重**：`seenStepKeys` 按 `subagent-<cid>-<stepIdx>-tc-<i>` 与状态键去重；`polling` 标志阻止 tick 重叠。`runAcpAttempt()` 固定传 `trackSubagents=false`（仅由 `runAcpPrompt()` 持有单一 `SubagentTracker`），且 `src/features/subagent/live.ts` 对 `snapshotSessionSubagents()` / `snapshotSubagents()` 按 `conversationId` 去重；顶栏 `SubagentControl` 过滤 `task:*` / `Background Task`（详见 [native-subagent-isolation.md](native-subagent-isolation.md)）。
 - **诚实失败**：`noteFailure()` 忽略「行写一半 / 文件轮转 / 权限」这类正常抖动，其余错误进 run logger，不允许空 `catch` 吞掉代码 bug。
 - **生命周期**：`stop()` 清 timer 并置 `active=false`；`poll()` 在 `!active` 时立即返回。
 

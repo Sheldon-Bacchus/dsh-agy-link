@@ -10,6 +10,7 @@
 
 import { renderInline, renderMarkdown } from '../markdown.ts'
 import { h, useEffect, useState } from '../react.ts'
+import { isUiVisible, useStatusSelector } from '../status.ts'
 import { useOrchestration } from './data.ts'
 import { contextPercent, formatDuration, formatTokens } from './format.ts'
 import type {
@@ -302,6 +303,12 @@ export function OrchestrationUnavailable(props: { onRetry?: () => void } = {}): 
 
 /** The panel body: one session's orchestration, live while a turn streams. */
 export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
+  const visible = useStatusSelector((s) => isUiVisible(s, 'showOrchestration'))
+  if (!visible) return null
+  return h(OrchestrationPanelBody, props as unknown as Record<string, unknown>)
+}
+
+function OrchestrationPanelBody(props: OrchestrationPanelProps): unknown {
   const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
   const { snapshot, loaded, unavailable, refresh } = useOrchestration(sessionId)
   const [now, setNow] = useState(Date.now())
@@ -381,6 +388,8 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
 
 /** The tab's title row (rendered by the Sidebar's tab strip). */
 export function OrchestrationTabTitle(): unknown {
+  const visible = useStatusSelector((s) => isUiVisible(s, 'showOrchestration'))
+  if (!visible) return null
   return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h('span', { style: { color: PLANNER } }, '◈'), h('span', null, '编排'))
 }
 

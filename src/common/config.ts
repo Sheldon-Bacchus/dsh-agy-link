@@ -96,6 +96,46 @@ function asNum(v: unknown): number | undefined {
   return undefined
 }
 
+/**
+ * Parse a `--print-timeout` Go-style duration (e.g. "60m", "1h30m", "3600s")
+ * or bare minute number into rounded-up minutes, falling back to `fallbackMs`.
+ */
+export function parsePrintTimeoutMinutes(
+  raw: string | undefined,
+  fallbackMs = 3_600_000,
+  defaultMinutes = 60,
+): number {
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase()
+    if (s !== '') {
+      if (/^\d+(?:\.\d+)?$/.test(s)) {
+        const mins = Number(s)
+        if (Number.isFinite(mins) && mins > 0) return Math.max(1, Math.ceil(mins))
+      }
+      const tokenRe = /(\d+(?:\.\d+)?)(ms|h|m|s)/g
+      let totalMs = 0
+      let matchedLen = 0
+      for (const m of s.matchAll(tokenRe)) {
+        matchedLen += m[0].length
+        const n = Number(m[1])
+        const u = m[2]
+        if (!Number.isFinite(n)) continue
+        if (u === 'h') totalMs += n * 3_600_000
+        else if (u === 'm') totalMs += n * 60_000
+        else if (u === 's') totalMs += n * 1_000
+        else if (u === 'ms') totalMs += n
+      }
+      if (matchedLen === s.length && totalMs > 0) {
+        return Math.max(1, Math.ceil(totalMs / 60_000))
+      }
+    }
+  }
+  if (Number.isFinite(fallbackMs) && fallbackMs > 0) {
+    return Math.max(1, Math.ceil(fallbackMs / 60_000))
+  }
+  return defaultMinutes
+}
+
 /** Trimmed, de-duplicated string list; non-string / blank entries are dropped. */
 function asStringArray(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined
@@ -172,6 +212,25 @@ export function resolveConfig(
     orchestratorExecutorModel: asString(get('orchestratorExecutorModel')) ?? base.orchestratorExecutorModel,
     orchestratorExecutorEffort: asString(get('orchestratorExecutorEffort')) ?? base.orchestratorExecutorEffort,
     timeoutMs: asNum(get('timeoutMs')) ?? base.timeoutMs,
+    printTimeout: (() => {
+      const s = asString(get('printTimeout'))
+      if (s !== undefined && s.trim() !== '') return s.trim()
+      const ms = asNum(get('printTimeoutMs'))
+      if (ms !== undefined && ms > 0) return Math.max(1, Math.ceil(ms / 60_000)) + 'm'
+      return base.printTimeout
+    })(),
+    printTimeoutMs: (() => {
+      const ms = asNum(get('printTimeoutMs'))
+      if (ms !== undefined && ms > 0) return Math.floor(ms)
+      const s = asString(get('printTimeout'))
+      if (s !== undefined && s.trim() !== '') return parsePrintTimeoutMinutes(s, base.printTimeoutMs, 60) * 60_000
+      return base.printTimeoutMs
+    })(),
+    agyIdleKillMs: (() => {
+      const ms = asNum(get('agyIdleKillMs'))
+      return ms !== undefined && ms >= 0 ? Math.floor(ms) : base.agyIdleKillMs
+    })(),
+    agyReaper: asBool(get('agyReaper')) ?? base.agyReaper,
     longToolIdleMinutes: asNum(get('longToolIdleMinutes')) ?? base.longToolIdleMinutes,
     maxTurnMinutes: asNum(get('maxTurnMinutes')) ?? base.maxTurnMinutes,
     idleGraceMinutes: asNum(get('idleGraceMinutes')) ?? base.idleGraceMinutes,
@@ -250,6 +309,8 @@ export function resolveConfig(
     translateMinIntervalMs: asNum(get('translateMinIntervalMs')) ?? base.translateMinIntervalMs,
     showHeaderBadge: asBool(get('showHeaderBadge')) ?? base.showHeaderBadge,
     showTranslateAction: asBool(get('showTranslateAction')) ?? base.showTranslateAction,
+    showOrchestration: asBool(get('showOrchestration')) ?? base.showOrchestration,
+    nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents,
     poolWideCatalog: asBool(get('poolWideCatalog')) ?? base.poolWideCatalog,
     imageModel: asString(get('imageModel')) ?? base.imageModel,
     imageEffort: asString(get('imageEffort')) ?? base.imageEffort,
@@ -310,6 +371,26 @@ export function resolveConfig(
   if (env.DSH_AGY_TIMEOUT_MS) {
     const t = asNum(env.DSH_AGY_TIMEOUT_MS)
     if (t && t > 0) cfg.timeoutMs = t
+  }
+  const envPtStr = asString(env.DSH_AGY_PRINT_TIMEOUT)?.trim()
+  const envPtMs = asNum(env.DSH_AGY_PRINT_TIMEOUT_MS)
+  if (envPtStr) {
+    cfg.printTimeout = envPtStr
+    if (envPtMs === undefined || envPtMs <= 0) {
+      cfg.printTimeoutMs = parsePrintTimeoutMinutes(envPtStr, cfg.printTimeoutMs, 60) * 60_000
+    }
+  }
+  if (envPtMs !== undefined && envPtMs > 0) {
+    cfg.printTimeoutMs = Math.floor(envPtMs)
+    if (!envPtStr) cfg.printTimeout = Math.max(1, Math.ceil(cfg.printTimeoutMs / 60_000)) + 'm'
+  }
+  if (env.DSH_AGY_IDLE_KILL_MS !== undefined) {
+    const ik = asNum(env.DSH_AGY_IDLE_KILL_MS)
+    if (ik !== undefined && ik >= 0) cfg.agyIdleKillMs = Math.floor(ik)
+  }
+  if (env.DSH_AGY_REAPER !== undefined) {
+    const r = asBool(env.DSH_AGY_REAPER)
+    if (r !== undefined) cfg.agyReaper = r
   }
   if (env.DSH_AGY_LONG_TOOL_IDLE_MINUTES) {
     const t = asNum(env.DSH_AGY_LONG_TOOL_IDLE_MINUTES)
@@ -443,6 +524,11 @@ export function resolveConfig(
     const sta = asBool(env.DSH_AGY_SHOW_TRANSLATE_ACTION)
     if (sta !== undefined) cfg.showTranslateAction = sta
   }
+  if (env.DSH_AGY_SHOW_ORCHESTRATION !== undefined) {
+    const so = asBool(env.DSH_AGY_SHOW_ORCHESTRATION)
+    if (so !== undefined) cfg.showOrchestration = so
+  }
+  if (env.DSH_AGY_NATIVE_SUBAGENTS !== undefined) cfg.nativeSubagents = asBool(env.DSH_AGY_NATIVE_SUBAGENTS) ?? cfg.nativeSubagents
   if (env.DSH_AGY_POOL_WIDE_CATALOG !== undefined) {
     const pwc = asBool(env.DSH_AGY_POOL_WIDE_CATALOG)
     if (pwc !== undefined) cfg.poolWideCatalog = pwc

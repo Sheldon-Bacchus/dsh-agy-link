@@ -38,7 +38,8 @@ import {
 	settleScrollForTest,
 } from '../../src/client/scroll-guard.ts';
 import { actionStateOf, setActionState, TranslateAction } from '../../src/client/translate-state.ts';
-import { disposeStatusPolling, publishStatusSnapshot } from '../../src/client/status.ts';
+import { disposeStatusPolling, publishStatusSnapshot, type StatusPayload } from '../../src/client/status.ts';
+import { setServicesContext } from '../../src/client/services.ts';
 import { TranslationCard } from '../../src/client/translate-card.ts';
 import { QuestionCardBody } from '../../src/client/toolview/question-card.ts';
 import { clearExpandedToolBlockKeysForTest, expandToolBlockKeyForTest } from '../../src/client/toolview/toggle.ts';
@@ -1046,6 +1047,61 @@ test('session status header badge: hidden when showHeaderBadge=false and restore
 	await act(async () => { publishStatusSnapshot({ showHeaderBadge: true, pool: defaultPoolData() }); await Promise.resolve(); });
 	assert.ok(container.querySelector('.agy-session-status-btn'), 'header button restored when showHeaderBadge=true');
 	await act(() => { root.unmount(); });
+});
+
+test('session status orchestration chip: hidden when showOrchestration=false while keeping badge, restored live', async () => {
+	setServicesContext({ sidebarRight: { openTab: () => {} } });
+	publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: false, pool: defaultPoolData() });
+	const locale = { subscribe: () => () => {}, bind: () => (k: string) => k };
+	const AgySessionStatus = createSessionStatus(locale as never, () => null);
+	const { container, root } = await mount(createElement(AgySessionStatus as never));
+	try {
+		assert.ok(container.querySelector('.agy-session-status-btn'), 'status badge stays visible');
+		assert.equal(container.querySelector('.agy-orchestration-btn'), null, 'orchestration button hidden when showOrchestration=false');
+
+		await act(async () => { publishStatusSnapshot({ showHeaderBadge: true, showOrchestration: true, pool: defaultPoolData() }); await Promise.resolve(); });
+		assert.ok(container.querySelector('.agy-orchestration-btn'), 'orchestration button restored when showOrchestration=true');
+	} finally {
+		setServicesContext(null);
+		await act(() => { root.unmount(); });
+	}
+});
+
+test('session status subagent pill: nativeSubagents=false hides it and Background Task entries never count (issue #258)', async () => {
+	setServicesContext(null);
+	const locale = { subscribe: () => () => {}, bind: () => (k: string) => k };
+	const payload = (nativeSubagents: boolean): StatusPayload => ({
+		showHeaderBadge: true,
+		showOrchestration: true,
+		nativeSubagents,
+		pool: defaultPoolData(),
+		subagents: [{
+			session: 'sess-1', total: 2, running: 2,
+			items: [
+				{ role: 'Builder', lastAction: 'building', running: true, typeName: 'godot-game-builder', conversationId: 'sub-1' },
+				// TaskActivityTracker folds background run_command logs into the same snapshot.
+				{ role: 'Background Task', lastAction: 'run_command: npm test', running: true, typeName: 'Background Task', conversationId: 'task:42' },
+			],
+		}],
+	} as unknown as StatusPayload);
+	const AgySessionStatus = createSessionStatus(locale as never, () => null);
+	publishStatusSnapshot(payload(true));
+	const { container, root } = await mount(createElement(AgySessionStatus as never, { sessionId: 'sess-1' }));
+	try {
+		const pill = container.querySelector('.agy-subagent-chain') as HTMLElement | null;
+		assert.ok(pill, 'a live subagent keeps its header pill');
+		assert.match(pill!.textContent ?? '', /1/, 'the Background Task entry is not counted as a subagent');
+
+		await act(async () => { publishStatusSnapshot(payload(false)); await Promise.resolve(); });
+		assert.equal(container.querySelector('.agy-subagent-chain'), null, 'nativeSubagents=false removes the pill');
+		assert.ok(container.querySelector('.agy-session-status-btn'), 'the status badge itself stays');
+
+		await act(async () => { publishStatusSnapshot(payload(true)); await Promise.resolve(); });
+		assert.ok(container.querySelector('.agy-subagent-chain'), 're-enabling restores the pill');
+	} finally {
+		await act(() => { root.unmount(); });
+		publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true });
+	}
 });
 
 test('openInRightSidebar: opens file in DSH native right sidebar with relativized path and line options', () => {

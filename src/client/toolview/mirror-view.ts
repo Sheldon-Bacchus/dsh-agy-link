@@ -7,7 +7,7 @@ import { CardBody } from './card-bodies.ts';
 import { cls, diffStat, displaySummary, displayTitle, previewLine, tr } from './format.ts';
 import { IconChevronDownOutline14, toolIconFor } from './icons.ts';
 import { hx, react } from './runtime.ts';
-import { subscribeToolSeats, toolSeatFor } from '../orchestration/seats.ts';
+import { isOrchestrationUiEnabled, subscribeToolSeats, toolSeatFor } from '../orchestration/seats.ts';
 import { useToggle } from './toggle.ts';
 import type { AgyToolViewProps, CardBadge } from './types.ts';
 
@@ -47,16 +47,17 @@ function useSeat(run: string, step: number): ReturnType<typeof toolSeatFor> {
 	const R2 = react();
 	const [, setTick] = R2.useState<number>(0);
 	const subscribe = R2.useEffect;
+	const enabled = isOrchestrationUiEnabled();
 	if (subscribe !== undefined) {
 		subscribe(() => {
-			if (run === '') return undefined;
+			if (!enabled || run === '') return undefined;
 			const unsubscribe = subscribeToolSeats(() => setTick((n) => n + 1), run);
 			// First lookup may start the fetch that will notify us.
 			toolSeatFor(run, step);
 			return unsubscribe;
-		}, [run]);
+		}, [enabled, run]);
 	}
-	return toolSeatFor(run, step);
+	return enabled ? toolSeatFor(run, step) : undefined;
 }
 
 export function AgyMirrorToolView(props: AgyToolViewProps): unknown {

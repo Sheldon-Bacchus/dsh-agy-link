@@ -1,6 +1,7 @@
 import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 import { sanitizeCatalogEntries } from '../../../host/models.ts'
+import { isOrchestratorModel } from '../../../common/orchestrator.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
 import type { ManagedAccount } from '../../../common/pool-types.ts'
 import { cacheMetrics } from '../../../host/cache-metrics.ts'
@@ -28,6 +29,8 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
   return {
     showHeaderBadge: cfg.showHeaderBadge,
     showTranslateAction: cfg.showTranslateAction,
+    showOrchestration: cfg.showOrchestration,
+    nativeSubagents: cfg.nativeSubagents,
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
     poolWideCatalog: cfg.poolWideCatalog,
     btwEnabled: cfg.btwEnabled,
@@ -65,6 +68,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
         const allAccounts = typeof pool?.getAccounts === 'function' ? pool.getAccounts() : []
         const quotaScope = cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1))
         const sanitizedCatalogModels = selectableModels(supportedModels, quotaScope)
+          .filter((m) => cfg.showOrchestration || !isOrchestratorModel(m.id))
         const activeCat = (!cfg.poolWideCatalog && activeAcc && typeof catalog.getAccountCatalog === 'function')
           ? (catalog.getAccountCatalog(activeAcc.id) ?? cat)
           : cat
@@ -77,6 +81,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
             const accCat = catalog.getAccountCatalog(acc.id)
             if (accCat && accCat.source === 'discovered' && accCat.models.length > 0) {
               accountModels[acc.id] = sanitizeCatalogEntries(accCat.models).entries
+                .filter((m) => cfg.showOrchestration || !isOrchestratorModel(m.id))
             }
           }
         }

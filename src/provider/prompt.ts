@@ -1,4 +1,10 @@
 import { bridgeAllows, projectBridgeTools } from '../common/bridge-tools.ts'
+import {
+  DSH_DELEGATION_TOOLS,
+  blockedNativeSlashCommand,
+  nativeSlashRefusalText,
+  nativeSubagentBanText,
+} from '../common/subagent-guard.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
 // this hop (trailing user/tool selection, binding lookup/invalidation, history
@@ -36,6 +42,7 @@ import {
 
 export interface PromptPlanInput {
   bridgeServer?: string
+  bridgeTools?: AgyGenerateOptions['tools']
   options: AgyGenerateOptions
   cfg: PluginConfig
   ctx: CallContext
@@ -82,6 +89,38 @@ function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['to
     hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
   }
   return hint + '\n\n'
+}
+
+/**
+ * Prompt-level ban on AGY's own black-box subagents (issue #258).
+ *
+ * `bridgeRouting` only qualifies SAME-NAME collisions, and agy's subagent tools
+ * collide with nothing: even with `showOrchestration: false` a model can spawn
+ * `invoke_subagent` in one turn and bypass SWS routing, quota accounting and the
+ * shared task board. The ban is therefore unconditional on the tool list — it is
+ * emitted even when no bridge tools were passed and no DSH tool shares the name.
+ */
+function bridgeDelegationRoutes(
+  cfg: PluginConfig,
+  tools: AgyGenerateOptions['tools'] | undefined,
+  bridgeServer: string | undefined,
+): string[] {
+  if (!cfg.mcpBridge || bridgeServer === undefined || bridgeServer === '' || !tools?.length) return []
+  return projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist))
+    .filter(({ tool }) => DSH_DELEGATION_TOOLS.includes(tool.name))
+    .map(({ tool, name }) => (tool.name === name ? name : `${tool.name} (MCP name ${name})`))
+}
+
+export function nativeSubagentGuard(
+  cfg: PluginConfig,
+  tools?: AgyGenerateOptions['tools'],
+  bridgeServer?: string,
+): string {
+  if (cfg.nativeSubagents) return ''
+  // Never advertise a bare tool name the session cannot call: a delegation route
+  // only exists when the bridge really exposes it (mcpBridge + a live server +
+  // an allowlist that keeps it). Otherwise the ban says to do the work locally.
+  return nativeSubagentBanText(bridgeDelegationRoutes(cfg, tools, bridgeServer), bridgeServer)
 }
 
 type DigestMode = 'none' | 'first' | 'foreign'
@@ -135,6 +174,12 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   })
   let prompt = branch.prompt
   const leadingSlash = !isAux && !isImage && !isTranslateSession ? extractLeadingAgySlash(prompt) : null
+  if (leadingSlash !== null) {
+    // A native-orchestration command must not reach agy at all: it spawns an
+    // agy-internal agent before any permission callback could exist (issue #258).
+    const blockedSlash = blockedNativeSlashCommand(leadingSlash.commandLine, cfg.nativeSubagents)
+    if (blockedSlash !== null) throw new LlmError(nativeSlashRefusalText(blockedSlash), Err.AGY_ERROR)
+  }
   if (leadingSlash) prompt = leadingSlash.rest
 
   let historicalStagedIds: string[] = []
@@ -161,7 +206,12 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     newlySentImageIds.push(...staged.stagedIds)
     stagedImages.push(...staged.stagedImages)
   }
-  const routing = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
+  const routingTools = input.bridgeTools ?? options.tools
+  const bridgeHints = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : ''
+  // The native-subagent ban rides in the same head-of-prompt slot as the bridge
+  // routing hint, so it is delivered even when the system prompt is forwarded.
+  const guard = isAux || isImage || isTranslateSession ? '' : nativeSubagentGuard(cfg, routingTools, input.bridgeServer)
+  const routing = guard + bridgeHints
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined

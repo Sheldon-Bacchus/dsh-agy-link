@@ -177,6 +177,23 @@ export function renderSyncCustomizationsRow(props: RuntimeControlsProps): unknow
 	});
 }
 
+/**
+ * agy's built-in black-box subagents (invoke_subagent / define_subagent /
+ * manage_subagents / browser_subagent) bypass SWS routing, quota accounting and
+ * the shared task board. Opt-out: a missing status field means "on" (issue #258).
+ */
+export function renderNativeSubagentsRow(props: RuntimeControlsProps): unknown {
+	return boolRow({
+		t: props.t,
+		title: props.t('config.nativeSubagents'),
+		desc: props.t('config.nativeSubagentsDesc'),
+		cfgKey: 'nativeSubagents',
+		value: props.status.nativeSubagents !== false,
+		loadingAction: props.loadingAction,
+		setCfg: props.setCfg,
+	});
+}
+
 export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 	const { t, status, loadingAction, setCfg, exclude } = props;
 	const [agentDraft, setAgentDraft] = useState(status.agent ?? '');
@@ -230,6 +247,9 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 				onClick: () => void setCfg('mcpBridgeScope', scope),
 			}, t(scope === 'all' ? 'config.mcpScopeAll' : 'config.mcpScopeHostOnly')))),
 		}),
+		// Issue #258: delegation must be able to go through SWS / DSH only, with
+		// agy's own subagent tools blocked on the host and the pill hidden.
+		renderNativeSubagentsRow(props),
 		// Issue #201: a user with a dedicated /btw plugin may not want this one
 		// registered. Off needs a restart (commands are registered at startup).
 		boolRow({

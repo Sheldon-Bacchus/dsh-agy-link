@@ -3,6 +3,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { DIRECT_AGY_SLASH_COMMANDS } from '../common/agy-slash-list.ts'
+import { blockedNativeSlashCommand, nativeSlashRefusalText } from '../common/subagent-guard.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { handleGoal } from './commands/session.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './commands/shared.ts'
@@ -104,6 +105,32 @@ function buildDirectSpec(
   }
 }
 
+/**
+ * Refusal shown when a command would hand work to AGY's native black-box agents
+ * while `nativeSubagents: false` (issue #258).
+ *
+ * The prompt ban is advisory for this path: `/aswarm` reaches agy as a slash
+ * command, so no prompt text and no permission request stands between the user
+ * and a native swarm. The boundary has to be enforced at dispatch.
+ */
+function nativeForwardRefusal(command: string): CommandResult {
+  return err(nativeSlashRefusalText(command))
+}
+
+/** `err(...)` for a native-orchestration forward target, or `null` when allowed. */
+function blockedNativeForward(targetCmd: string, deps: CommandDeps): CommandResult | null {
+  const blocked = blockedNativeSlashCommand(targetCmd, deps.cfg().nativeSubagents)
+  return blocked === null ? null : nativeForwardRefusal(blocked)
+}
+
+/** Wrap one direct spec so its forward target passes the native-subagent guard first. */
+function guardedNativeSpec(spec: CommandDefinition, targetCmd: string, getDeps: () => CommandDeps): CommandDefinition {
+  return {
+    ...spec,
+    handler: async (invocation) => blockedNativeForward(targetCmd, getDeps()) ?? spec.handler(invocation),
+  }
+}
+
 function formatSwarmForward(raw: string, deps: CommandDeps): string {
   const notes = ['dsh-agy-link: keep worker concurrency compact under shared credential slots.']
   if (!deps.cfg().backgroundWakeup) {
@@ -126,6 +153,10 @@ function formatRawCmd(raw: string, deps: CommandDeps): string | CommandResult {
     const lines = cmds.map((c) => `- \`/${c.name}\`${c.inputHint ? ` \`${c.inputHint}\`` : ''}${c.description ? ` — ${c.description}` : ''}`)
     return ok(['**Advertised ACP Commands (`agy`)**', ...lines].join('\n'))
   }
+  // `/acmd /swarm` reaches agy exactly like `/aswarm`: refuse native orchestration
+  // targets here too, while leaving list/help and safe commands (/plan, /compact) alone.
+  const blocked = blockedNativeSlashCommand(raw, deps.cfg().nativeSubagents)
+  if (blocked !== null) return nativeForwardRefusal(blocked)
   const normalized = raw.startsWith('/') ? raw : `/${raw}`
   const m = /^(\/[a-z][a-z0-9_-]*)(?:[ \t]+([\s\S]*))?$/i.exec(normalized)
   if (!m) {
@@ -175,10 +206,10 @@ export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandD
     },
     buildDirectSpec('agrill', 'grill-me', 'Antigravity 设计拷问（/grill-me）：在当前对话发起交互式追问对齐方案（/agrill [主题]）', '[主题或决策范围]', false, deps),
     buildDirectSpec('aboost', 'boost', 'Antigravity 深度增强（/boost）：开启深度思考、多视角分析与严格验证（/aboost [任务]）', '[复杂任务]', false, deps),
-    buildDirectSpec('aswarm', 'swarm', 'Antigravity 蜂群协作（/swarm）：拆分并行子任务直接开跑（/aswarm <任务>）', '<任务描述>', true, deps, formatSwarmForward),
-    buildDirectSpec('ateamwork', 'teamwork', 'Antigravity 多代理协同（/teamwork）：以共享黑板协同执行大项目（/ateamwork <任务>）', '<项目任务>', true, deps),
+    guardedNativeSpec(buildDirectSpec('aswarm', 'swarm', 'Antigravity 蜂群协作（/swarm）：拆分并行子任务直接开跑（/aswarm <任务>）', '<任务描述>', true, deps, formatSwarmForward), 'swarm', deps),
+    guardedNativeSpec(buildDirectSpec('ateamwork', 'teamwork', 'Antigravity 多代理协同（/teamwork）：以共享黑板协同执行大项目（/ateamwork <任务>）', '<项目任务>', true, deps), 'teamwork', deps),
     buildDirectSpec('aschedule', 'schedule', 'Antigravity 定时/周期任务（/schedule）：设置计时器或定期巡检（/aschedule <指令>）', '<定时说明>', true, deps, formatScheduleForward),
-    buildDirectSpec('abrowser', 'browser', 'Antigravity 浏览器自动化（/browser）：启用网页交互、抓取与核验工作流（/abrowser <任务>）', '<网页任务>', true, deps),
+    guardedNativeSpec(buildDirectSpec('abrowser', 'browser', 'Antigravity 浏览器自动化（/browser）：启用网页交互、抓取与核验工作流（/abrowser <任务>）', '<网页任务>', true, deps), 'browser', deps),
     buildDirectSpec('acmd', 'acmd', 'Antigravity 原生斜杠命令直通车（/acmd </命令 参数> | list）', '</command [args]> | list', false, deps, formatRawCmd),
     {
       name: 'acompact',

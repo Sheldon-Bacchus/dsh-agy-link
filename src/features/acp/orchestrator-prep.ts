@@ -29,6 +29,7 @@ export function prepareOrchestratorSettingsForAcp(input: {
   account: AccountEnvRef | undefined
   log?: (msg: string) => void
 }): OrchestratorPrep {
+  if (!input.cfg.showOrchestration) return { ok: true }
   const effectiveModel = resolveModelSlug(
     input.activeModel === '' ? input.cfg.defaultModel : input.activeModel,
   )

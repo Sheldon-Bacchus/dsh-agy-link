@@ -118,6 +118,12 @@ test('an explicit workspaceRoot wins over the neutral aux dir (operator intent)'
   assert.equal(context.workspaceRoot, '/cfg')
 })
 
+test('showOrchestration=false blocks Antigravity Orchestrator role models on chat calls', () => {
+  assert.throws(() => ctx({ model: 'gemini-pro-orchestrator-neon' }, { showOrchestration: false }), /showOrchestration: false/)
+  assert.throws(() => ctx({ model: '' }, { showOrchestration: false, defaultModel: 'gemini-pro-orchestrator' }), /showOrchestration: false/)
+  assert.equal(ctx({ model: 'gemini-4-hydrogen' }, { showOrchestration: false }).context.purpose, 'chat')
+})
+
 test('auxNeutralWorkspace:false restores the old behaviour', () => {
   const { context } = ctx({ purpose: 'session-title' }, { auxNeutralWorkspace: false })
   assert.equal(context.neutralAuxWorkspace, false)

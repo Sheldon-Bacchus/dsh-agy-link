@@ -906,4 +906,25 @@ test('getModelsForAccount surfaces Argon at t=0ms when switching from Free curre
   assert.ok(modelsAtT0.some((m) => isArgonModel(m.id)), 'Argon must appear immediately at t=0ms on switch to Pro account')
 })
 
+test('showOrchestration=false hides gemini-pro-orchestrator models from listAvailableModels even without selectedModels', async () => {
+  const catalog = new ModelCatalog(
+    async () => ({ stdout: 'gemini-4-hydrogen\tGemini 4 Hydrogen\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator', stderr: '' }),
+    DEFAULT_FALLBACK_MODELS,
+    300_000,
+  )
+  await catalog.forceRefresh()
+  const baseDeps: ModelResolutionDeps = {
+    catalog,
+    getConfig: () => ({ ...defaultConfig(), showOrchestration: true }),
+    isEffortUnsupported: () => false,
+    warnOnce: () => undefined,
+  }
+  assert.ok(listAvailableModels(baseDeps).some((m) => m.id.startsWith('gemini-pro-orchestrator')))
+  const blocked = listAvailableModels({
+    ...baseDeps,
+    getConfig: () => ({ ...defaultConfig(), showOrchestration: false }),
+  })
+  assert.deepEqual(blocked.map((m) => m.id), ['gemini-4-hydrogen'])
+})
+
 

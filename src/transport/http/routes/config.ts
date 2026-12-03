@@ -48,7 +48,7 @@ export function validateConfigValue(key: string, value: unknown): string | null 
       ? null
       : 'translateDisplay must be card or replace'
   }
-  if (key === 'sandbox' || key === 'imageTool' || key === 'syncAccountCustomizations' || key === 'backgroundWakeup' || key === 'mcpBridge' || key === 'btwEnabled' || key === 'slashCommandsEnabled' || key === 'tslEnabled' || key === 'cloakSystemPrompt' || key === 'respectExternalSignIn' || key === 'macFileAuthOnly' || key === 'auxNeutralWorkspace' || key === 'builtInMediaPreviewOnly') {
+  if (key === 'sandbox' || key === 'imageTool' || key === 'syncAccountCustomizations' || key === 'backgroundWakeup' || key === 'mcpBridge' || key === 'btwEnabled' || key === 'slashCommandsEnabled' || key === 'tslEnabled' || key === 'cloakSystemPrompt' || key === 'respectExternalSignIn' || key === 'macFileAuthOnly' || key === 'auxNeutralWorkspace' || key === 'builtInMediaPreviewOnly' || key === 'showOrchestration' || key === 'nativeSubagents') {
     return typeof value === 'boolean' ? null : `${key} must be a boolean`
   }
   if (key === 'warmupWindows') {
@@ -141,7 +141,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
           'btwModel', 'btwEffort',
-          'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog', 'selectedModels',
+          'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds',
         ]
         if (!allowed.includes(key)) {
@@ -161,7 +161,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         // (issue #107/#108). Without this event the cached picker keeps the old
         // list until a restart, so ticking a checkbox looked like "it did
         // nothing".
-        if (key === 'hiddenModels' || key === 'selectedModels' || key === 'poolWideCatalog' || key === 'enabled') {
+        if (key === 'hiddenModels' || key === 'selectedModels' || key === 'poolWideCatalog' || key === 'enabled' || key === 'showOrchestration') {
           notifyPicker()
         }
         sendJson(res as RawRes, 200, { ok: true, key, value: body.value })

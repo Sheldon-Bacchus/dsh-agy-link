@@ -8,8 +8,12 @@ import type { HostServices } from '../../../host/services.ts'
 import { toolSeatsForRun } from '../../../features/orchestration/tool-seats.ts'
 import { queryParam, runRoute, sendJson, type RawRes, type RouteRegistrar } from '../respond.ts'
 
-function handleToolSeats(_services: HostServices, req: unknown, res: unknown): void {
+function handleToolSeats(services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
+    if (services?.getConfig?.()?.showOrchestration === false) {
+      sendJson(res as RawRes, 200, { ok: true, seats: {} })
+      return
+    }
     const run = queryParam(req, 'run')
     sendJson(res as RawRes, 200, { ok: true, seats: toolSeatsForRun(run) })
   })

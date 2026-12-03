@@ -72,14 +72,21 @@ test('/config is POST-only and validates keys before writing', async () => {
   assert.equal(warmup.status(), 200)
   assert.equal(pickerEvents, 1, 'warmupModels writes must not announce the picker update')
 
-  // issue #105: both visibility switches are settable through the same guarded
-  // endpoint; neither is a picker event.
+  // issue #105: showHeaderBadge/showTranslateAction are pure UI toggles (no picker event).
   for (const [key, value] of [['showHeaderBadge', false], ['showTranslateAction', false], ['translateDisplay', 'replace'], ['btwModel', 'gemini-4-hydrogen'], ['btwEffort', 'medium']] as const) {
     const res = await invoke(route, fakeReq('POST', '/', { key, value }))
     assert.equal(res.status(), 200, key + ' must be an allowed config key')
     assert.deepEqual(res.json(), { ok: true, key, value })
     assert.deepEqual(writes.at(-1), [key, value])
   }
+  assert.equal(pickerEvents, 1, 'non-catalog visibility keys must not refresh the picker')
+  // showOrchestration removes/restores gemini-pro-orchestrator* in the model picker, so it announces notifyPicker().
+  const orchOff = await invoke(route, fakeReq('POST', '/', { key: 'showOrchestration', value: false }))
+  assert.equal(orchOff.status(), 200)
+  assert.deepEqual(writes.at(-1), ['showOrchestration', false])
+  assert.equal(pickerEvents, 2, 'showOrchestration must refresh the model picker')
+  const badOrchestration = await invoke(route, fakeReq('POST', '/', { key: 'showOrchestration', value: 'yes' }))
+  assert.equal(badOrchestration.status(), 400)
   const badBtwEffort = await invoke(route, fakeReq('POST', '/', { key: 'btwEffort', value: 'turbo' }))
   assert.equal(badBtwEffort.status(), 400)
   // issue #108/#109: toggling the pool-wide catalog CHANGES the visible model
@@ -88,13 +95,13 @@ test('/config is POST-only and validates keys before writing', async () => {
   const wide = await invoke(route, fakeReq('POST', '/', { key: 'poolWideCatalog', value: true }))
   assert.equal(wide.status(), 200)
   assert.deepEqual(writes.at(-1), ['poolWideCatalog', true])
-  assert.equal(pickerEvents, 2, 'poolWideCatalog must refresh the model picker like hiddenModels')
+  assert.equal(pickerEvents, 3, 'poolWideCatalog must refresh the model picker like hiddenModels')
 
   // issue #131: ticking a subset changes the picker contents too.
   const selected = await invoke(route, fakeReq('POST', '/', { key: 'selectedModels', value: ['gemini-3.7-flash'] }))
   assert.equal(selected.status(), 200)
   assert.deepEqual(writes.at(-1), ['selectedModels', ['gemini-3.7-flash']])
-  assert.equal(pickerEvents, 3, 'selectedModels writes must announce the picker update')
+  assert.equal(pickerEvents, 4, 'selectedModels writes must announce the picker update')
 })
 
 test('/config treats malformed and oversized bodies as empty (non-strict read)', async () => {
@@ -197,6 +204,26 @@ for (const key of ['slashCommandsEnabled', 'tslEnabled'] as const) test(`${key} 
   assert.deepEqual(bad.json(), { error: `${key} must be a boolean` })
   const status = await s.call('/plugins/agy-link/status', fakeReq('GET', '/plugins/agy-link/status'))
   assert.ok(key in (status.json() as Record<string, unknown>), `status must expose ${key}`)
+})
+
+test('issue #258: nativeSubagents is settable (boolean only) and reported by status', async () => {
+  const writes: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (k: string, v: unknown) => { writes.push([k, v]) } }, { nativeSubagents: true })
+  const route = s.route('/plugins/agy-link/config')
+
+  const off = await invoke(route, fakeReq('POST', '/', { key: 'nativeSubagents', value: false }))
+  assert.equal(off.status(), 200)
+  assert.deepEqual(off.json(), { ok: true, key: 'nativeSubagents', value: false })
+  assert.deepEqual(writes, [['nativeSubagents', false]])
+
+  const bad = await invoke(route, fakeReq('POST', '/', { key: 'nativeSubagents', value: 'off' }))
+  assert.equal(bad.status(), 400)
+  assert.deepEqual(bad.json(), { error: 'nativeSubagents must be a boolean' })
+  assert.equal(writes.length, 1, 'a rejected value must not reach the store')
+
+  // The UI switch and the prompt/ACP guards all read this from /status.
+  const status = (await s.call('/plugins/agy-link/status', fakeReq('GET', '/plugins/agy-link/status'))).json() as Record<string, unknown>
+  assert.equal(status.nativeSubagents, true, 'status must expose nativeSubagents')
 })
 
 test('router CSRF gate blocks cross-origin POST to /config and /pool/* while allowing dsh-app://', async () => {

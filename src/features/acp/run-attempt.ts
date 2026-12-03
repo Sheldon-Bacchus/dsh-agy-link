@@ -5,6 +5,7 @@
 // prompt. Feeding the whole tail into classifyFailure made an old proxy blip
 // blame a later healthy turn.
 import { readFile } from 'node:fs/promises'
+import { NativeSubagentNoticeLog } from './native-subagent-gate.ts'
 import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
@@ -72,6 +73,7 @@ async function runAcpPrompt(opts: {
 }): Promise<AcpPromptOutcome> {
   const { deps, input, recorder, proc, sid, prompt, onFirstOutput, sessionStatus } = opts
   const { cfg, account } = input
+  const nativeSubagents = cfg.nativeSubagents || input.isImage === true // image turns never delegate (#258)
   const startedAt = Date.now()
   const streamState = createAcpStreamState()
   /** Anything at all arrived for this turn (including agy's own banners). */
@@ -88,6 +90,7 @@ async function runAcpPrompt(opts: {
   const roundStderr = (): string => proc.readStderrSince(stderrOffset)
   const roundLog = (): string => (logFile === null ? '' : readLogSlice(logFile, logOffset))
   let quotaCancelled = false
+  const nativeGuardNotices = new NativeSubagentNoticeLog()
   const quotaCtrl = createLiveQuotaController({
     pool: deps.pool,
     account,
@@ -111,9 +114,7 @@ async function runAcpPrompt(opts: {
       })
     : null
 
-  const usageTailer = !input.isAux && sid !== ''
-    ? new AcpTranscriptUsageTailer(sid, recorder.rec.accountHome)
-    : null
+  const usageTailer = !input.isAux && sid !== '' ? new AcpTranscriptUsageTailer(sid, recorder.rec.accountHome) : null
   const bgWait = createBackgroundWaitMonitor(subTracker, recorder)
   // Orchestration ledger: the only place that knows which seat is speaking, what
   // the agent's plan/checklist is, and the real context window. ACP sends the
@@ -121,6 +122,7 @@ async function runAcpPrompt(opts: {
   // so every transport event goes through the instrumentation as well.
   const wiring = instrumentTurn({
     isAux: input.isAux,
+    orchestrationEnabled: cfg.showOrchestration,
     sessionKey: input.sessionKey,
     conversationId: sid,
     activeModel: input.activeModel,
@@ -179,6 +181,7 @@ async function runAcpPrompt(opts: {
       proc.prompt({
         sessionId: sid,
         text: promptText,
+        nativeSubagents, // lease bound to the session/prompt RPC, not this turn (#258)
         ...(includeImages && inlineImages.length > 0 ? { images: inlineImages } : {}),
         timeoutMs: idleMs,
         idleTimeoutMs: idleMs,
@@ -205,6 +208,9 @@ async function runAcpPrompt(opts: {
           // context window of THIS model (learned on every turn, see
           // instrument.ts).
           wiring.noteUpdate(update)
+          // Record the detected attempt; denied only when agy raises a permission request (#258).
+          const guardStep = nativeGuardNotices.take(update, nativeSubagents)
+          if (guardStep !== null) recorder.rec.append(guardStep)
           for (const ev of acpUpdateToAgyEvents(sid, update, streamState)) {
             const isBannerChunk = banners.note(ev)
             if (
@@ -487,14 +493,13 @@ export async function runAcpAttempt(
     return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
   }
 
-  const recorder = createAttemptRecorder(deps, cfg, account, sid, !input.isAux)
+  // `runAcpPrompt` owns THE subagent tracker: a second one on the same session key duplicated every /status.subagents item.
+  const recorder = createAttemptRecorder(deps, cfg, account, sid, false)
   // One DSH turn = one orchestration turn: the panel starts from a clean slate
   // (seats, steps, plan, checklist) and keeps the last one readable afterwards.
-  beginOrchestrationTurn(input.isAux, sessionKey, sid)
+  beginOrchestrationTurn(input.isAux, sessionKey, sid, cfg.showOrchestration)
   recorder.rec.family = input.family
-  recorder.setTrackerSession?.(input.sessionKey)
   recorder.streamCid = sid
-  recorder.startTracker?.()
   recorder.rec.requestAbort = () => {
     recorder.rec.markAbortRequested()
     proc.cancelSession(sid)

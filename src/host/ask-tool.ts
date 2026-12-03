@@ -190,6 +190,7 @@ export function defineAgyAskTool(deps: OneShotDeps & { catalog: () => Catalog })
           signal: exec.signal,
           readPaths,
           schema: parsedSchema,
+          banNativeSubagents: true,
         })
       let effort = refusedBefore ? undefined : wanted
       let res = await call(effort)

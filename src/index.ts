@@ -31,6 +31,7 @@ import { observeBridgeAssemblies } from './host/bridge-steps.ts'
 import type { GoalServiceLike } from './host/commands/shared.ts'
 import { runBootHygiene } from './host/boot-hygiene.ts'
 import { scheduleBootMaintenance } from './host/boot-maintenance.ts'
+import { stopAgyReaper } from './runtime/agy/reaper.ts'
 import { closeProxyAgents } from './host/net.ts'
 import { setRuntimeAgyVersion } from './host/oauth.ts'
 import { createHostServices } from './host/services.ts'
@@ -66,6 +67,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     reapOrphans: getConfig().reapOrphanMcp,
   })
   ctx.effect(() => () => stopBootMaintenance())
+  ctx.effect(() => () => stopAgyReaper())
 
   // Track version probe completion so the 5s boot quota refresh never races
   // `agy --version` (preventing fallback UA version skew on the first poll).

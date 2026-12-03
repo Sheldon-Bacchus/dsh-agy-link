@@ -311,3 +311,33 @@ test('a recorded step remembers the seat it ran on, and never fails over it', ()
   assert.equal(seats['4']?.seat, 'unknown')
   assert.equal(seats['5'], undefined)
 })
+
+test('orchestrationEnabled=false skips ledger attachment while keeping window learning and task-log filtering active', () => {
+  resetOrchestrationForTests()
+  const appended: AgyEvent[] = []
+  const learned: Array<[string, number | undefined]> = []
+  beginOrchestrationTurn(false, 'sess-disabled', 'conv-disabled', false)
+  const wiring = instrumentTurn({
+    isAux: false,
+    orchestrationEnabled: false,
+    sessionKey: 'sess-disabled',
+    conversationId: 'conv-disabled',
+    activeModel: 'gemini-4-hydrogen',
+    append: (ev) => appended.push(ev),
+    learnWindow: (model, size) => learned.push([model, size]),
+  })
+  assert.equal(wiring.ledger, null)
+  wiring.noteUpdate({ sessionUpdate: 'usage_update', used: 1000, size: 1048576 })
+  wiring.onEvent({
+    kind: 'step',
+    stepKey: 'log1',
+    stepKind: 'subagent',
+    text: '[后台任务 · task-9] tail',
+    state: 'ACTIVE',
+    raw: { kind: 'task-log', taskId: 'task-9', lines: ['tail'], skipped: 1 },
+  } as unknown as AgyEvent)
+  wiring.onEvent({ kind: 'init', conversationId: 'conv-disabled' } as unknown as AgyEvent)
+  assert.equal(snapshotOrchestration('sess-disabled'), null)
+  assert.deepEqual(learned, [['gemini-4-hydrogen', 1048576]])
+  assert.deepEqual(appended.map((ev) => ev.kind), ['init'])
+})

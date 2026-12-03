@@ -35,6 +35,8 @@ import {
 } from '../host/credential-slot.ts'
 import { detectSystemProxy } from '../host/wincred.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import { killTree } from '../runtime/agy/process.ts'
+import { markRequestDone, untrackAgyProcess } from '../runtime/agy/reaper.ts'
 import { classifyFailure, type AttemptFailure } from './failure.ts'
 import { finalizeAttempt } from './finalize.ts'
 import { STATUS_NOTICE_BLOCK_INDEX, awaitWithNotices } from './notices.ts'
@@ -472,6 +474,11 @@ export async function handleAttemptOutcome(
     // stops showing the pre-turn snapshot (throttled host-side).
     if (input.account !== undefined) deps.onAccountUsed?.(input.account.id, input.family)
   } finally {
+    if (cfg.agyReaper && ctx.proc?.child?.pid !== undefined) {
+      markRequestDone(ctx.proc.child.pid)
+      if (ctx.proc.child.exitCode === null && ctx.proc.child.signalCode === null) killTree(ctx.proc.child)
+      untrackAgyProcess(ctx.proc.child.pid)
+    }
     rec.settle(failure)
     if (!input.isAux && sessionKey !== '') {
       deps.backgroundObserver?.onAttemptSettled?.({

@@ -8,6 +8,8 @@
 // This pure module hardens DSH tool definitions so `agy`'s "building toolbox"
 // stage never crashes and no tool is silently dropped or hidden.
 
+import { DEFAULT_MCP_TOKEN_BUDGET, estimateMcpToolsTokens, fitMcpToolboxOverflow } from './mcp-toolbox.ts'
+
 export interface McpToolDef {
   name: string
   dshName: string
@@ -16,7 +18,7 @@ export interface McpToolDef {
   _meta?: Record<string, unknown>
 }
 
-export const AGY_MCP_SAFE_TOKEN_BUDGET = 18_000
+export { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens } from './mcp-toolbox.ts'
 export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = {
   'antigravity/alwaysLoad': true,
 }
@@ -280,11 +282,6 @@ export function sanitizeMcpSchema(raw: Record<string, unknown>): Record<string, 
   return clean
 }
 
-/** Match agy's internal token-budget estimator: `ceil(utf8Bytes / 3)`. */
-export function estimateMcpToolsTokens(tools: readonly McpToolDef[]): number {
-  return Math.ceil(Buffer.byteLength(JSON.stringify(tools), 'utf8') / 3)
-}
-
 function stripTitles(node: unknown): unknown {
   if (!isPlainObj(node)) return node
   const out: Record<string, unknown> = {}
@@ -384,8 +381,9 @@ function applyAlwaysLoadPolicy(tools: readonly McpToolDef[], alwaysLoadMaxBytes:
  */
 export function prepareMcpTools(
   rawTools: readonly McpToolDef[],
-  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
+  maxTokens = DEFAULT_MCP_TOKEN_BUDGET,
   alwaysLoadMaxBytes = 0,
+  log?: (message: string) => void,
 ): McpToolDef[] {
   let tools: McpToolDef[] = rawTools.map((t) => ({
     ...t,
@@ -419,7 +417,7 @@ export function prepareMcpTools(
     if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
   }
 
-  return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+  return applyAlwaysLoadPolicy(fitMcpToolboxOverflow(tools, maxTokens, log), alwaysLoadMaxBytes)
 }
 
 /** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */

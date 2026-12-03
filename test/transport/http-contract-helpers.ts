@@ -158,6 +158,7 @@ export const BASE_CONFIG: Record<string, unknown> = {
   translateTargetLanguage: 'zh',
   showHeaderBadge: true,
   showTranslateAction: true,
+  showOrchestration: true,
   poolWideCatalog: false,
   imageModel: '',
   imageEffort: '',

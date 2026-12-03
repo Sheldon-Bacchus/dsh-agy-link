@@ -9,6 +9,7 @@ import { base, win, timedSignal, STATUS_TIMEOUT_MS } from './api.ts';
 import { useEffect, useRef, useState } from './react.ts';
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts';
 import { setBuiltInMediaPreviewOnly } from './images/media.ts';
+import { setOrchestrationUiEnabled } from './orchestration/seats.ts';
 
 /** One model row, shared by the picker, the visibility chips and the dropdowns. */
 export interface CatalogModelView {
@@ -105,6 +106,12 @@ export interface StatusPayload {
 	translateEffort?: string;
 	showHeaderBadge?: boolean;
 	showTranslateAction?: boolean;
+	showOrchestration?: boolean;
+	/**
+	 * Opt-out: `false` blocks agy's built-in black-box subagent tools on the
+	 * host and hides our header subagent pill, so delegation stays on SWS/DSH.
+	 */
+	nativeSubagents?: boolean;
 	builtInMediaPreviewOnly?: boolean;
 	poolWideCatalog?: boolean;
 	imageModel?: string;
@@ -148,6 +155,7 @@ function loadInitialStatusCache(): StatusPayload | null {
 // Module-level cache for instant remount rendering (preloaded from localStorage for zero-flicker startup)
 let statusCache: StatusPayload | null = loadInitialStatusCache();
 setBuiltInMediaPreviewOnly(statusCache?.builtInMediaPreviewOnly === true);
+setOrchestrationUiEnabled(statusCache?.showOrchestration !== false);
 let lastEtag: string | null = null;
 let lastPublishedEtag: string | null = null;
 let lastPublishedJson: string | null = null;
@@ -255,9 +263,15 @@ function isStatusEqual(a: StatusPayload | null, b: StatusPayload | null): boolea
  */
 export function isUiVisible(
 	status: StatusPayload | null | undefined,
-	key: 'showHeaderBadge' | 'showTranslateAction',
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents',
 ): boolean {
 	return status?.[key] !== false
+}
+
+/** Subscribe a non-React consumer to shared status snapshot updates. */
+export function subscribeStatusSnapshot(listener: (s: StatusPayload) => void): () => void {
+	statusListeners.add(listener);
+	return () => { statusListeners.delete(listener); };
 }
 
 /**
@@ -298,6 +312,7 @@ function publishStatus(st: StatusPayload, etag: string | null = null, preSeriali
 	lastPublishedEtag = etag;
 	lastPublishedJson = json;
 	setBuiltInMediaPreviewOnly(st.builtInMediaPreviewOnly === true);
+	setOrchestrationUiEnabled(st.showOrchestration !== false);
 	if (json !== null) {
 		schedulePersistStatus(json);
 	}

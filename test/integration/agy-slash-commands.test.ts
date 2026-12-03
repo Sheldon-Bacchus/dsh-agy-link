@@ -345,3 +345,92 @@ console.log(JSON.stringify({ event: 'complete', stats: { total_tokens: 4 } }));
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('issue #258: nativeSubagents=false refuses to forward AGY native orchestration commands', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-slash-native-guard-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    const followups: string[] = []
+    const makeDeps = (nativeSubagents: boolean): CommandDeps => ({
+      cfg: () => ({ ...defaultConfig(), nativeSubagents }),
+      bin: () => 'agy',
+      version: () => '1.5.15',
+      auth: () => null,
+      catalog: () => ({ get: () => ({ source: 'fallback', models: [] }) }) as unknown as ReturnType<CommandDeps['catalog']>,
+      store: () => store,
+      lastRun: () => null,
+      setOverride: () => {},
+      runDoctor: async () => '',
+      acpStatus: () => ({ activeProcesses: 0, sessions: 0, keys: [], availableCommands: [{ name: 'plan', description: 'Plan' }] }),
+      goals: () => ({
+        get: () => undefined,
+        create: () => ({ id: 'goal-1', revision: 1, objective: 'x', phase: 'active' }),
+        edit: () => { throw new Error('unused') },
+        pause: () => { throw new Error('unused') },
+        resume: () => { throw new Error('unused') },
+        complete: () => { throw new Error('unused') },
+        clear: () => {},
+      }) satisfies GoalServiceLike,
+      runOnce: async () => ({ ok: true, text: '', durationMs: 1, conversationId: null }),
+    })
+    const agent = {
+      id: 'sess-native-guard',
+      options: { provider: PROVIDER_ID, model: 'gemini-3.8-flash' },
+      followup: (msg: Message) => {
+        const blocks = msg.content as Array<{ type: string; text?: string }>
+        followups.push(blocks.find((b) => b.type === 'text')?.text ?? '')
+      },
+    }
+    const invoke = async (nativeSubagents: boolean, name: string, rawInput: string) => {
+      const defs = agySlashCommandDefinitions({ deps: () => makeDeps(nativeSubagents), armForcedPlan: () => {} })
+      const def = defs.find((d) => d.name === name)
+      assert.ok(def, 'missing command /' + name)
+      return def.handler({
+        commandId: 'c-native' as never,
+        agent: agent as never,
+        rawInput,
+        attachments: [],
+        signal: new AbortController().signal,
+      })
+    }
+
+    // 1. The three native-orchestration shortcuts refuse to forward at all.
+    for (const [name, raw] of [['aswarm', 'split tests'], ['ateamwork', 'build it'], ['abrowser', 'scrape docs']] as const) {
+      const res = await invoke(false, name, raw)
+      assert.equal(res.kind, 'error', '/' + name + ' must be refused while nativeSubagents is false')
+      assert.match(res.text ?? '', /nativeSubagents=false/)
+      assert.match(res.text ?? '', /sws_team_dispatch/)
+      assert.match(res.text ?? '', /DSH_AGY_NATIVE_SUBAGENTS=1/)
+    }
+    assert.equal(followups.length, 0, 'a refused command must never reach the conversation')
+
+    // 2. /acmd keeps list/help and safe commands, but not a native forward.
+    const acmdSwarm = await invoke(false, 'acmd', '/swarm do it')
+    assert.equal(acmdSwarm.kind, 'error')
+    assert.ok((acmdSwarm.text ?? '').includes('swarm'), 'the refusal names the blocked command')
+    const acmdReview = await invoke(false, 'acmd', '/review_subagent the diff')
+    assert.equal(acmdReview.kind, 'error', 'any *_subagent name is AGY-proprietary')
+    assert.match(acmdReview.text ?? '', /review_subagent/)
+    assert.equal((await invoke(false, 'acmd', 'list')).kind, 'success', 'the advertised list stays available')
+    assert.equal((await invoke(false, 'acmd', 'help')).kind, 'success')
+    const acmdPlan = await invoke(false, 'acmd', '/plan inspect auth')
+    assert.equal(acmdPlan.kind, 'success')
+    assert.equal(followups.length, 1, 'a safe command still forwards')
+    assert.equal(followups[0], '/plan inspect auth')
+
+    // 3. nativeSubagents: true restores the native forwards unchanged.
+    followups.length = 0
+    assert.equal((await invoke(true, 'aswarm', 'split tests')).kind, 'success')
+    assert.ok(followups[0]?.startsWith('/swarm split tests'), followups[0])
+    assert.equal((await invoke(true, 'ateamwork', 'build it')).kind, 'success')
+    assert.equal(followups[1], '/teamwork build it')
+    assert.equal((await invoke(true, 'abrowser', 'scrape docs')).kind, 'success')
+    assert.equal(followups[2], '/browser scrape docs')
+    assert.equal((await invoke(true, 'acmd', '/swarm do it')).kind, 'success')
+    assert.equal(followups[3], '/swarm do it')
+    assert.equal((await invoke(true, 'acmd', '/review_subagent the diff')).kind, 'success')
+    assert.equal(followups[4], '/review_subagent the diff')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

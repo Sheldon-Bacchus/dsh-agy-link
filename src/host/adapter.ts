@@ -4,7 +4,7 @@
 import { diagnoseBridge, type BridgeDiagnostic } from '../common/bridge-tools.ts'
 import { homedir } from 'node:os'
 import { LlmAdapter, LlmError, type GenerateOptions, type LlmModelInfo, type LlmProviderInfo, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { withBridgeStep } from './bridge-steps.ts'
+import { driveLeasedSpan, withBridgeStep } from './bridge-steps.ts'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import { resolveCallContext, effectivePermissionMode } from '../provider/call-context.ts'
 import { purposePolicy } from '../provider/purpose-policy.ts'
@@ -274,8 +274,7 @@ export class AgyAdapter extends LlmAdapter {
       const deadNoResult = rec !== undefined && rec.isSettled && deadFailure === null && !rec.hasFinishableEventFrom(continuation.eventIndex + 1, mirrorLive)
       const deadRevivable = deadFailure !== null && isRevivableFailure(deadFailure.code)
       if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
-        lease?.resume()
-        yield* driveSpanImpl(this.deps, rec, continuation.eventIndex + 1, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+        yield* driveLeasedSpan(lease, rec, options.signal, () => driveSpanImpl(this.deps, rec, continuation.eventIndex + 1, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey))
         return
       }
       if (rec !== undefined) {
@@ -381,6 +380,7 @@ export class AgyAdapter extends LlmAdapter {
 
     const planPrompt = (fresh = false) => buildPromptPlan({
       bridgeServer: lease?.serverName,
+      ...(lease?.bridgeTools ? { bridgeTools: lease.bridgeTools } : {}),
       options,
       cfg,
       ctx,
@@ -444,8 +444,7 @@ export class AgyAdapter extends LlmAdapter {
               + liveRun.runId + ' — re-driving from event ' + rescueFrom + ' instead of throwing BUSY',
           )
           this.activeSessionPrompts.set(sessionKey, { prompt: identity, startedAt: now, inFlight: true })
-          lease?.resume()
-          yield* driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+          yield* driveLeasedSpan(lease, liveRun, options.signal, () => driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey))
           return
         }
         throw new LlmError(
@@ -560,6 +559,7 @@ export class AgyAdapter extends LlmAdapter {
       sessionKey,
       workspaceRoot,
       isAux,
+      ...(isImage ? { isImage: true } : {}),
       isBackgroundAux: isCompaction || isTitle || isReview,
       account,
       prompt,
@@ -589,7 +589,7 @@ export class AgyAdapter extends LlmAdapter {
 
       // First span of the run: stream recorded events until the first
       // completed tool step cuts it (or the result finishes it).
-      yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey)
+      yield* driveLeasedSpan(lease, rec, options.signal, () => driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey), false)
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)
     }

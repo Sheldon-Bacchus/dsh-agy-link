@@ -19,6 +19,17 @@ const listeners = new Set<() => void>()
 const runListeners = new Map<string, Set<() => void>>()
 const pendingScrollRuns = new Set<string>()
 let unbindScrollIdle: (() => void) | null = null
+let orchestrationUiEnabled = true
+
+/** Toggle tool-card seat badge lookups from the shared /status visibility flag. */
+export function setOrchestrationUiEnabled(enabled: boolean): void {
+  orchestrationUiEnabled = enabled
+}
+
+/** Whether tool-card seat badge lookups should run. */
+export function isOrchestrationUiEnabled(): boolean {
+  return orchestrationUiEnabled
+}
 /** A live turn keeps adding steps; refetch this often while a card misses. */
 const REFETCH_MS = 3000
 /** Older empty runs rarely gain steps retroactively; avoid 3s churn when scrolling past them. */
@@ -95,7 +106,7 @@ function fetchRun(run: string): void {
  * @param step - agy step index; `-1` when absent.
  */
 export function toolSeatFor(run: string, step: number): ToolSeatEntry | undefined {
-  if (run === '' || step < 0) return undefined
+  if (!orchestrationUiEnabled || run === '' || step < 0) return undefined
   const table = runs.get(run)
   const entry = table?.[String(step)]
   if (entry !== undefined) return entry

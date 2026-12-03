@@ -140,6 +140,7 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 	assert.ok(featuresHtml.includes(zh['config.btw']))
 	assert.ok(featuresHtml.includes(zh['section.uiDisplay']))
 	assert.ok(featuresHtml.includes(zh['config.showHeaderBadge']))
+	assert.ok(featuresHtml.includes(zh['config.showOrchestration']))
 
 	// 4. Runtime tab: execution controls + ecosystem sync + EcosystemPanel (no duplicate imageTool)
 	const runtimeHtml = renderToStaticMarkup(createElement('div', null, renderConsoleTabContent(baseTabProps('runtime'))))
@@ -153,9 +154,9 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 
 	// 5. All 4 locales define every new tab & section key
 	const keys = [
-		'tab.accounts', 'tab.models', 'tab.features', 'tab.runtime',
+		'tab.accounts', 'tab.models', 'tab.modelsOnly', 'tab.features', 'tab.runtime',
 		'section.poolSchedule', 'section.warmupSettings', 'section.modelCatalog',
-		'section.thinkingOrchestrator', 'section.translation', 'section.imageGen',
+		'section.thinkingOrchestrator', 'section.thinking', 'section.translation', 'section.imageGen',
 		'section.btw', 'config.btw', 'config.btwDesc', 'config.btwModel', 'config.btwModelDesc', 'config.btwEffort', 'config.btwEffortDesc',
 		'section.uiDisplay', 'section.execution', 'section.ecosystem',
 	] as const
@@ -164,6 +165,15 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 			assert.ok(typeof dict[k] === 'string' && dict[k].length > 0, `missing locale key ${k}`)
 		}
 	}
+
+	// 6. When showOrchestration=false, hide Planner/Executor controls and label tab/section without orchestrator
+	const noOrchProps = baseTabProps('models')
+	noOrchProps.status = { ...noOrchProps.status, showOrchestration: false }
+	const noOrchHtml = renderToStaticMarkup(createElement('div', null, renderConsoleTabContent(noOrchProps)))
+	assert.ok(noOrchHtml.includes(zh['tab.modelsOnly']))
+	assert.ok(noOrchHtml.includes(zh['section.thinking']))
+	assert.equal(noOrchHtml.includes(zh['config.orchestratorPlanner']), false)
+	assert.equal(noOrchHtml.includes(zh['config.orchestratorExecutor']), false)
 })
 
 test('SettingsSection switches tabs interactively, remembers selection, and jumps to accounts when adding', async () => {

@@ -431,8 +431,13 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
     assert.equal(cappedAuxWd.maxTurnMs, 120_000)
 
     const chatWd = createToolWatchdog(undefined, cfg)
-    assert.equal(chatWd.printTimeoutMinutes, 240)
+    assert.equal(chatWd.printTimeoutMinutes, 60)
     assert.equal(chatWd.maxTurnMs, undefined)
+
+    const customPt = createToolWatchdog(undefined, { ...cfg, printTimeout: '90m' })
+    assert.equal(customPt.printTimeoutMinutes, 90)
+    const customPtMs = createToolWatchdog(undefined, { ...cfg, printTimeout: '', printTimeoutMs: 1_800_000 })
+    assert.equal(customPtMs.printTimeoutMinutes, 30)
 
     assert.equal(isBackgroundStderrNoise('I1122 13:50:50.782366 733 run.go:317] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429)), retrying in 4s'), true)
     assert.equal(isBackgroundStderrNoise('I1122 14:06:51.939920 332 manager.go:1641] Reloading system slash commands'), true)

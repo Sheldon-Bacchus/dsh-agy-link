@@ -11,6 +11,7 @@
 | `showHeaderBadge` | `true` | `conversation.session.header.actions` 里的 AGY 状态徽标 | 徽标不渲染；控制台弹窗 portal 仍保留 |
 | `showTranslateAction` | `true` | `conversation.chat.assistant-actions` 里的单条「译成人话」按钮 | 按钮不渲染；已生成的译文卡片不受影响 |
 | `translateDisplay` | `card` | 已生成译文的呈现方式 | `replace`：界面上用译文代替被翻译的回复，脚注「查看原文 / 显示译文」可切回 |
+| `nativeSubagents` | `true` | 顶栏 `SubagentControl` 胶囊与 AGY 原生黑盒子代理（详见 [native-subagent-isolation.md](native-subagent-isolation.md)） | Prompt 禁令 + ACP 权限拒绝 + 隐藏顶栏子代理胶囊 |
 
 `translateDisplay = replace` 只改显示：会话里的原文不动（模型上下文仍是原话）。DSH 把译文节点排在被翻译回复之后（`anchorSeq + 0.1`），
 样式表用 `[data-chat-flow-kind="assistant-step"]:has(+ [data-chat-flow-kind="agy-translation"] .agy-tsl-card[data-display="replace"][data-show-original="false"])`

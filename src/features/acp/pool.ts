@@ -3,6 +3,7 @@ import type { PermissionMode, PluginConfig } from '../../common/types.ts'
 import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
+import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 
 /** Default grace window before a draining process is force-closed. */
@@ -251,22 +252,11 @@ export class AcpSessionPool {
 
   /** Oldest process first, but idle (unretained) ones take priority over retained. */
   private pickCapacityVictim(): string | null {
-    let oldestFree: string | null = null
-    let oldestFreeAt = Infinity
-    let oldestAny: string | null = null
-    let oldestAnyAt = Infinity
-    for (const [k, p] of this.procs) {
-      if (k.includes('|scope:') || p.isBusy) continue // Preserve session-bound bridge routes and in-flight turns.
-      if (p.lastUsedAt < oldestAnyAt) {
-        oldestAnyAt = p.lastUsedAt
-        oldestAny = k
-      }
-      if (!this.hasRetainedSession(p) && p.lastUsedAt < oldestFreeAt) {
-        oldestFreeAt = p.lastUsedAt
-        oldestFree = k
-      }
-    }
-    return oldestFree ?? oldestAny
+    return pickPoolCapacityVictim(this.procs.entries(), {
+      maxProcesses: this.maxProcesses,
+      size: this.procs.size,
+      isRetained: (p) => this.hasRetainedSession(p),
+    })
   }
 
   /**
@@ -466,7 +456,8 @@ export class AcpSessionPool {
   // A live turn is never idle: re-stamp it; otherwise TTL + no retained session.
   private shouldEvict(p: AcpProcess, now: number): boolean {
     if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
-    return now - p.lastUsedAt > this.idleTtlMs && !this.hasRetainedSession(p)  // TTL, no retained session
+    const ttlMs = effectiveAcpIdleTtlMs(this.opts.idleTtlMs, this.opts.cfg().agyIdleKillMs)
+    return now - p.lastUsedAt > ttlMs && !this.hasRetainedSession(p)  // TTL, no retained session
   }
   evictIdle(now = Date.now()): number {
     let evicted = 0

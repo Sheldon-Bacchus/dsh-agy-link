@@ -131,3 +131,50 @@ test('four bridged sessions keep their own live ACP peer across a pool capacity 
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('bridged sessions evict oldest idle unretained peer once resident count reaches 4 while keeping busy peers safe', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pool-scope-cap-'))
+  const stubs: Array<{ alive: boolean; closed: boolean; busy: boolean; lastUsedAt: number }> = []
+  const pool = new AcpSessionPool({
+    bin: () => 'agy',
+    cfg: defaultConfig,
+    maxProcesses: 4,
+    strays: null,
+    createProcess: () => {
+      const idx = stubs.length
+      const proc = new EventEmitter()
+      const state = { alive: true, closed: false, busy: false, lastUsedAt: 100 + idx * 10 }
+      Object.assign(proc, {
+        isAlive: () => state.alive,
+        hasOpenSession: () => true,
+        close: () => { state.closed = true; state.alive = false },
+      })
+      Object.defineProperties(proc, {
+        isBusy: { get: () => state.busy, set: (v: boolean) => { state.busy = v } },
+        lastUsedAt: { get: () => state.lastUsedAt, set: (v: number) => { state.lastUsedAt = v } },
+      })
+      stubs.push(state)
+      return proc as never
+    },
+  })
+  const acquireScoped = (route: string) => pool.acquireProcess({
+    bin: 'agy', cwd: dir, mode: 'auto', sandbox: false, agent: '',
+    env: { ...process.env, DSH_MCP_ROUTE: route },
+  })
+  try {
+    acquireScoped('r0')
+    acquireScoped('r1')
+    acquireScoped('r2')
+    acquireScoped('r3')
+    assert.equal(stubs.filter(s => !s.closed).length, 4)
+    stubs[0]!.busy = true
+    stubs[1]!.lastUsedAt = 50
+    acquireScoped('r4')
+    assert.equal(stubs[0]!.closed, false)
+    assert.equal(stubs[1]!.closed, true)
+    assert.equal(pool.status().activeProcesses, 4)
+  } finally {
+    pool.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -8,6 +8,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgyGenerateOptions, AgyTranslateSession } from '../common/protocol.ts'
 import { Err, type PermissionMode, type PluginConfig } from '../common/types.ts'
+import { isOrchestratorModel } from '../common/orchestrator.ts'
 import { stateDir } from '../common/config.ts'
 import { agyBinDiagnostics } from '../runtime/agy/bin.ts'
 
@@ -140,6 +141,10 @@ export function resolveCallContext(input: CallContextInput): CallContext {
 
   if (isAux && !isReview && !isTranslate && !isImage && !cfg.allowAuxiliary) {
     throw new LlmError('auxiliary calls are disabled for the antigravity route (allowAuxiliary: false)', Err.AUX_DISABLED)
+  }
+  const requestedModel = (typeof options.model === 'string' && options.model.trim() !== '' ? options.model : cfg.defaultModel).trim()
+  if (!cfg.showOrchestration && !isAux && isOrchestratorModel(requestedModel)) {
+    throw new LlmError('Antigravity Orchestrator models are disabled (showOrchestration: false); use SWS or a standard model instead.', Err.AGY_ERROR)
   }
 
   const toolNames = new Set((options.tools ?? []).map((t) => t.name))

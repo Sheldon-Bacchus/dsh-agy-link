@@ -556,3 +556,48 @@ test('host-only filters the live step catalog, direct dispatch and PTC inner too
   assert.deepEqual(executed, ['send_message', 'run_code'])
   ptc.close()
 })
+
+test('BridgeSteps keeps active step across span cut and enter() handoff until settlement or bind()', async () => {
+  const { withBridgeStep } = await import('../../src/host/bridge-steps.ts')
+  const { RunRecording } = await import('../../src/host/recording.ts')
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'span-handoff' } }
+  const controller = new AbortController()
+  const options = { sessionId: agent.session.id, signal: controller.signal, tools: [] }
+  steps.capture({ agent, signal: controller.signal, toolSet: { view: () => new Map() } })
+
+  const rec = new RunRecording('run-cut-1')
+  let token = ''
+  const firstLease = steps.enter(agent, options)!
+  // Expose closeIfUnretained via the internal object returned by enter()
+  for await (const _ of withBridgeStep(firstLease, async function* (lease) {
+    token = lease!.bind('account-a')
+    lease!.retainUntilSettled?.(rec)
+    yield 'cut'
+  })) {
+    // Yielded span chunk before exit
+  }
+
+  // After withBridgeStep exited on a mid-run span cut, the live RunRecording keeps the token valid.
+  assert.ok(steps.resolve(token), 'token stays active while RunRecording is unsettled')
+
+  // Entering the continuation step does not drop the previous live token before resume()/bind().
+  const secondLease = steps.enter(agent, options)!
+  assert.ok(steps.resolve(token), 'token stays active between continuation enter() and resume()')
+  assert.throws(() => firstLease.bind('account-a'), /host step has ended/)
+
+  secondLease.resume()
+  const resolvedSecond = steps.resolve(token)
+  assert.ok(resolvedSecond, 'resume() transfers active ownership to the continuation step')
+
+  // Settling the recording cleanly revokes the retained lease; direct close() also revokes.
+  secondLease.retainUntilSettled?.(rec)
+  for await (const _ of withBridgeStep(secondLease, async function* () {
+    yield 'still-live'
+  })) {
+    // noop
+  }
+  assert.ok(steps.resolve(token), 'continuation cut retains token until settlement')
+  rec.settle(null)
+  assert.equal(steps.resolve(token), undefined, 'settling the recording revokes the retained token')
+})

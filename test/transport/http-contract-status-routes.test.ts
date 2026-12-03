@@ -33,12 +33,13 @@ test('/status answers 200 with the client-visible shape', async () => {
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
     'btwModel', 'btwEffort',
-    'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
+    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'poolWideCatalog',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)
   }
   assert.equal(body.showHeaderBadge, true)
   assert.equal(body.showTranslateAction, true)
+  assert.equal(body.showOrchestration, true)
   assert.equal(body.poolWideCatalog, false)
 })
 
@@ -98,12 +99,20 @@ test('/session-view answers for the family of the model this session selected', 
 
 test('/status forwards an explicit UI visibility opt-out (issue #105)', async () => {
   const webServer = fakeWebServer()
-  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false }))
+  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false, showOrchestration: false }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.equal(captured.status(), 200)
   const body = captured.json() as Record<string, unknown>
   assert.equal(body.showHeaderBadge, false, 'an explicit false must reach the client unchanged')
   assert.equal(body.showTranslateAction, false)
+  assert.equal(body.showOrchestration, false)
+})
+
+test('issue #258: /status mirrors the nativeSubagents opt-out', async () => {
+  const on = await invoke(setup({}, { nativeSubagents: true }).route('/plugins/agy-link/status'), fakeReq('GET'))
+  assert.equal((on.json() as Record<string, unknown>).nativeSubagents, true, 'default: AGY-native subagents stay available')
+  const off = await invoke(setup({}, { nativeSubagents: false }).route('/plugins/agy-link/status'), fakeReq('GET'))
+  assert.equal((off.json() as Record<string, unknown>).nativeSubagents, false, 'an explicit opt-out must reach the client unchanged')
 })
 
 test('issue #107: /status catalogModels follows the pool-wide switch', async () => {
@@ -212,4 +221,37 @@ test('/status exposes warmup.status() snapshot as warmupState', async () => {
   registerRoutes(webServer, fakeServices({ warmup: { status: () => snapshot } }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.deepEqual((captured.json() as Record<string, unknown>).warmupState, snapshot)
+})
+
+test('showOrchestration=false hides orchestrator models from /status and returns empty /orchestration and /tool-seats', async () => {
+  const active = { id: 'acc_active', alias: 'Active', dir: '/tmp/active', enabled: true, createdAt: 0 }
+  const models = [
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['high'] },
+    { id: 'gemini-pro-orchestrator', name: 'Orchestrator', efforts: [] },
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator Neon', efforts: [] },
+  ]
+  const pool = {
+    getPoolData: () => ({ ...POOL_DATA, accounts: [active] }),
+    getAccounts: () => [active],
+    getAccount: (id: string) => (id === 'acc_active' ? active : undefined),
+    getActiveAccountId: () => 'acc_active',
+  }
+  const catalog = {
+    get: () => ({ source: 'discovered', models, lastError: null }),
+    getUnion: () => models,
+    getModelsForAccount: () => models,
+    getAccountCatalog: () => ({ source: 'discovered', models, lastError: null }),
+    getAllKnownModels: () => models,
+  }
+  const webServer = fakeWebServer()
+  registerRoutes(webServer, fakeServices({ pool, catalog } as never, { showOrchestration: false }))
+  const stRes = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
+  const stBody = stRes.json() as { catalogModels: Array<{ id: string }>; accountModels: Record<string, Array<{ id: string }>> }
+  assert.deepEqual(stBody.catalogModels.map((m) => m.id), ['gemini-4-hydrogen'])
+  assert.deepEqual(stBody.accountModels.acc_active?.map((m) => m.id), ['gemini-4-hydrogen'])
+
+  const orchRes = await invoke(routeFor(webServer.routes, '/plugins/agy-link/orchestration'), fakeReq('GET', '/?session=s1'))
+  assert.deepEqual(orchRes.json(), { ok: true, orchestration: null })
+  const seatsRes = await invoke(routeFor(webServer.routes, '/plugins/agy-link/tool-seats'), fakeReq('GET', '/?run=r1'))
+  assert.deepEqual(seatsRes.json(), { ok: true, seats: {} })
 })

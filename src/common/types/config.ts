@@ -47,6 +47,14 @@ export interface PluginConfig {
   orchestratorExecutorEffort: string
   /** Watchdog for one full agy -p run. */
   timeoutMs: number
+  /** `--print-timeout` duration passed to `agy` CLI (e.g. "60m"). Decoupled from `longToolIdleMinutes`. */
+  printTimeout: string
+  /** Numeric `--print-timeout` budget in ms when `printTimeout` string is omitted/invalid (default 60 min). */
+  printTimeoutMs: number
+  /** Reap tracked silent CLI `agy` children after this many ms of zero stdio activity (0 disables). */
+  agyIdleKillMs: number
+  /** Enable background & post-request CLI `agy` process reaping. */
+  agyReaper: boolean
   /**
    * Idle budget while an agy tool step is still open (ACTIVE without
    * DONE/ERROR). A long build/compile is legitimately silent on stdout, so
@@ -315,6 +323,24 @@ export interface PluginConfig {
    */
   showTranslateAction: boolean
   /**
+   * Show the 编排 (Orchestration) header button and right-sidebar tab (default: true).
+   * Set false to hide both UI entry points without affecting background subagents or models.
+   */
+  showOrchestration: boolean
+  /**
+   * Best-effort isolation from AGY's own black-box agents (default: true).
+   *
+   * false injects a prompt ban, refuses native orchestration slash commands
+   * (`/aswarm`, `/acmd /swarm`, any `*_subagent`), denies `invoke_subagent`,
+   * `define_subagent`, `manage_subagents`, `browser_subagent`, `swarm` and
+   * `run_workflow` when agy asks for permission over ACP, and hides the header
+   * subagent pill, steering delegation to DSH/SWS tools. Not a sandbox: with no
+   * ACP permission callback nothing is guaranteed to be blocked, and an attempt is
+   * recorded only when an ACP tool event is observed — the `CLI -p` fallback
+   * carries no such diagnostic (issue #258).
+   */
+  nativeSubagents: boolean
+  /**
    * Show the union of models supported by every enabled pool account in the
    * picker (default: false = strict single-account isolation). Opt-in so a
    * multi-account user can pick a model owned by another account and let
@@ -413,6 +439,10 @@ export function defaultConfig(): PluginConfig {
     orchestratorExecutorModel: '',
     orchestratorExecutorEffort: '',
     timeoutMs: 600_000,
+    printTimeout: '60m',
+    printTimeoutMs: 3_600_000,
+    agyIdleKillMs: 1_200_000,
+    agyReaper: true,
     longToolIdleMinutes: 240,
     maxTurnMinutes: 0,
     idleGraceMinutes: 10,
@@ -521,6 +551,8 @@ export function defaultConfig(): PluginConfig {
     translateMinIntervalMs: 3_000,
     showHeaderBadge: true,
     showTranslateAction: true,
+    showOrchestration: true,
+    nativeSubagents: true,
     poolWideCatalog: false,
     imageModel: '',
     imageEffort: 'medium',

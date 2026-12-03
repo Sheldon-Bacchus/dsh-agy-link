@@ -2,6 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { isPtcCollapsedSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -48,7 +49,7 @@ export class BridgeSteps {
     if (!agent || !assembly || assembly.signal.aborted || !options.signal ||
       options.signal !== assembly.signal || String(options.sessionId) !== String(assembly.agent.session.id) ||
       (options.purpose && options.purpose !== 'chat')) return
-    this.leases.get(agent)?.abort()
+    const prevStop = this.leases.get(agent)
     const stop = new AbortController()
     this.leases.set(agent, stop)
     const signal = AbortSignal.any([assembly.signal, stop.signal])
@@ -62,13 +63,27 @@ export class BridgeSteps {
         : {}),
     }
     let token: string | undefined
+    let retained = false
+    let unsubSettled: (() => void) | undefined
     const close = () => {
+      retained = false
+      unsubSettled?.()
+      unsubSettled = undefined
       stop.abort()
       if (token && this.active.get(token) === step) this.revoke(token)
     }
+    const retainUntilSettled = (run: { isSettled: boolean; onSettled(fn: () => void): () => void }) => {
+      if (run.isSettled || step.signal.aborted) {
+        close()
+        return
+      }
+      retained = true
+      unsubSettled?.()
+      unsubSettled = run.onSettled(() => close())
+    }
     const bind = (key: string) => {
       step.signal.throwIfAborted()
-      if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
+      if (this.leases.get(agent) !== stop || this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
       let owner = this.owners.get(agent)
       if (!owner || owner.key !== key) {
         if (owner) this.revoke(owner.token)
@@ -77,10 +92,11 @@ export class BridgeSteps {
       }
       token = owner.token
       if (this.active.get(token) !== step) this.revoke(token)
+      if (prevStop && prevStop !== stop) prevStop.abort()
       this.active.set(token, step)
       return token
     }
-    return { bind, close, resume: () => {
+    return { bind, close, retainUntilSettled, closeIfUnretained: () => { if (!retained) close() }, resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
@@ -89,6 +105,10 @@ export class BridgeSteps {
   resolve(token: string): BridgeStep | undefined {
     const step = this.active.get(token)
     return step && !step.signal.aborted ? step : undefined
+  }
+
+  toolSetOf(agent: object): StepToolSet | undefined {
+    return this.assemblies.get(agent)?.toolSet
   }
 }
 
@@ -152,13 +172,43 @@ export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Paramet
   // a live capability token captured inside the agent's own active driver.
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator)
-  return lease && { ...lease, serverName }
+  if (!lease) return
+  let bridgeTools: StepSchemas | undefined = options.tools
+  if (agent && isPtcCollapsedSchemas(options.tools)) {
+    const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined
+    const toolSet = steps.toolSetOf(agent)
+    if (toolsSvc && toolSet) {
+      try {
+        const unfolded = toolsSvc.schemas(agent, toolSet)
+        if (Array.isArray(unfolded) && unfolded.length > 0) bridgeTools = unfolded
+      } catch {
+        // Keep options.tools when host does not accept (agent, toolSet)
+      }
+    }
+  }
+  const { closeIfUnretained, ...publicLease } = lease
+  return { ...publicLease, serverName, ...(bridgeTools ? { bridgeTools } : {}), closeIfUnretained }
 }
 
-export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (lease?: BridgeLease) => AsyncIterable<T>) {
+type ManagedBridgeLease = Omit<BridgeLease, 'serverName'> & { serverName?: string; closeIfUnretained?: () => void }
+
+export async function* withBridgeStep<T, L extends ManagedBridgeLease>(lease: L | undefined, run: (lease?: L) => AsyncIterable<T>) {
   try {
     yield* run(lease)
   } finally {
-    lease?.close()
+    if (lease?.closeIfUnretained) lease.closeIfUnretained()
+    else lease?.close()
   }
+}
+
+export async function* driveLeasedSpan<T>(
+  lease: Pick<BridgeLease, 'resume' | 'retainUntilSettled'> | undefined,
+  run: { isSettled: boolean; lastCutIndex: number | null; onSettled(fn: () => void): () => void },
+  signal: AbortSignal | undefined,
+  drive: () => AsyncIterable<T>,
+  resume = true,
+): AsyncIterable<T> {
+  if (resume) lease?.resume()
+  yield* drive()
+  if (!run.isSettled && !signal?.aborted && run.lastCutIndex !== null) lease?.retainUntilSettled?.(run)
 }

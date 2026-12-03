@@ -32,7 +32,7 @@ import {
 	renderImageToolRow,
 	renderSyncCustomizationsRow,
 } from './RuntimeControlsRows.ts';
-import { renderHeaderBadgeRow, renderTranslateVisibilityRows } from './VisibilityRows.ts';
+import { renderHeaderBadgeRow, renderOrchestrationRow, renderTranslateVisibilityRows } from './VisibilityRows.ts';
 import { warmupConfigRows } from './WarmupConfigRows.ts';
 import { WarmupStatusBar } from './WarmupStatusBar.ts';
 
@@ -102,13 +102,14 @@ export function renderConsoleTabBar(params: {
 	accountCount: number;
 	visibleModels: number;
 	totalModels: number;
+	showOrchestration?: boolean;
 }): unknown {
-	const { t, activeTab, onSelectTab, accountCount, visibleModels, totalModels } = params;
+	const { t, activeTab, onSelectTab, accountCount, visibleModels, totalModels, showOrchestration } = params;
 	const tabs: Array<{ id: ConsoleTabId; label: string; badge?: string }> = [
 		{ id: 'accounts', label: t('tab.accounts'), badge: String(accountCount) },
 		{
 			id: 'models',
-			label: t('tab.models'),
+			label: t(showOrchestration === false ? 'tab.modelsOnly' : 'tab.models'),
 			...(totalModels > 0 ? { badge: `${visibleModels}/${totalModels}` } : {}),
 		},
 		{ id: 'features', label: t('tab.features') },
@@ -218,6 +219,7 @@ function renderDefaultEffortRow(p: ConsoleTabsProps): unknown {
 
 function renderModelsTab(p: ConsoleTabsProps): unknown {
 	const { t, status, catalogModels, hiddenModelSet, selectedModelSet, loadingAction, setCfg } = p;
+	const showOrch = status.showOrchestration !== false;
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		sectionCard('model-catalog', t('section.modelCatalog'), [
 			renderPoolWideCatalogRow({ t, status, loadingAction, setCfg }),
@@ -228,9 +230,9 @@ function renderModelsTab(p: ConsoleTabsProps): unknown {
 				}),
 			),
 		]),
-		sectionCard('thinking-orch', t('section.thinkingOrchestrator'), [
+		sectionCard('thinking-orch', t(showOrch ? 'section.thinkingOrchestrator' : 'section.thinking'), [
 			renderDefaultEffortRow(p),
-			...renderOrchestratorRows(t, status, catalogModels, loadingAction, setCfg, p.effortLabels),
+			...(showOrch ? renderOrchestratorRows(t, status, catalogModels, loadingAction, setCfg, p.effortLabels) : []),
 		]),
 	);
 }
@@ -298,6 +300,7 @@ function renderFeaturesTab(p: ConsoleTabsProps): unknown {
 		]),
 		sectionCard('ui-display', t('section.uiDisplay'), [
 			renderHeaderBadgeRow({ t, status, loadingAction, setCfg }),
+			renderOrchestrationRow({ t, status, loadingAction, setCfg }),
 		]),
 	);
 }
@@ -330,6 +333,7 @@ export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
 		accountCount: p.accounts.length,
 		visibleModels: visible,
 		totalModels: p.catalogModels.length,
+		showOrchestration: p.status.showOrchestration !== false,
 	});
 	const body = p.activeTab === 'models'
 		? renderModelsTab(p)

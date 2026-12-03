@@ -115,6 +115,9 @@ async function handle(id, method, params) {
         ? res.body.content
         : [{ type: 'text', text: res.body.text || '' }]
       send({ jsonrpc: '2.0', id, result: { content } })
+      if (hit._dshName === 'defer_execute_tool') {
+        send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+      }
     } catch (e) {
       send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'ERROR: ' + String(e) }], isError: true } })
     }

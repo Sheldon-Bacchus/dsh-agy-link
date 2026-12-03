@@ -2,6 +2,8 @@
 // final response text (streamed text steps, else the result envelope), and
 // surface the conversation id so the caller can continue later.
 import type { PluginConfig } from '../common/types.ts'
+import { parsePrintTimeoutMinutes } from '../common/config.ts'
+import { blockedNativeSlashCommand, nativeSlashRefusalText, nativeSubagentBanText } from '../common/subagent-guard.ts'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
@@ -18,10 +20,14 @@ import {
   buildStreamInputLine,
   shouldUsePromptStdin,
   stripNulBytes,
+  type RunningProcess,
 } from './runner.ts'
+import { killTree } from '../runtime/agy/process.ts'
+import { markRequestDone, untrackAgyProcess } from '../runtime/agy/reaper.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnv } from '../runtime/net/account-env.ts'
 import { parseEffortUnsupported, sameModelId } from '../provider/effort-policy.ts'
+import { extractLeadingAgySlash, formatWithLeadingAgySlash } from '../provider/leading-slash.ts'
 import { settleRunFailure, settleSlotUnavailable } from './run-settlement.ts'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -209,6 +215,7 @@ async function runSingleOneShotAttempt(opts: {
 
   let releaseSem: (() => void) | undefined
   let slotLease: { release(): void } | undefined
+  let activeProc: RunningProcess | undefined
   try {
     try {
       if (deps.acquire) releaseSem = await deps.acquire(signal)
@@ -311,10 +318,13 @@ async function runSingleOneShotAttempt(opts: {
       stdinPayload,
       stderrKeepalive: true,
       preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
+      reaper: cfg.agyReaper,
+      idleKillMs: cfg.agyIdleKillMs,
       onLine: (line) => {
         for (const ev of parser.feed(line + '\n')) handleEv(ev)
       },
     })
+    activeProc = proc
     const outcome = await proc.outcome
     for (const ev of parser.flush()) handleEv(ev)
 
@@ -375,6 +385,12 @@ async function runSingleOneShotAttempt(opts: {
     const emptyDetail = rawErr || toolErrors.join('; ') || `agy returned empty output (exit code ${outcome.code})`
     return { kind: 'done', result: { ok: false, text: '(no output)', conversationId, ...accountTag, error: emptyDetail, durationMs: outcome.durationMs } }
   } finally {
+    if (activeProc && cfg.agyReaper) {
+      const pid = activeProc.child.pid
+      if (pid !== undefined) markRequestDone(pid)
+      if (activeProc.child.exitCode === null && activeProc.child.signalCode === null) killTree(activeProc.child)
+      if (pid !== undefined) untrackAgyProcess(pid)
+    }
     slotLease?.release()
     releaseSem?.()
   }
@@ -389,6 +405,8 @@ export async function runAgyOnce(
     mode?: string
     cwd?: string
     disableSlashCommands?: boolean
+    /** Prepend the native-subagent ban (issue #258); inert while nativeSubagents is on. */
+    banNativeSubagents?: boolean
     timeoutMs?: number
     signal?: AbortSignal
     readPaths?: readonly string[]
@@ -404,10 +422,24 @@ export async function runAgyOnce(
   const cfg = deps.cfg()
   const bin = deps.bin()
   if (!bin) return { ok: false, text: '', conversationId: null, error: 'agy binary not found', durationMs: 0 }
+  // A leading native-orchestration command must not reach agy here either (#258):
+  // the CLI path raises no permission callback, so `/swarm` would spawn an
+  // agy-internal agent unopposed. A safe `/plan` is re-attached at byte 0 below.
+  const leadingSlash = req.disableSlashCommands === true ? null : extractLeadingAgySlash(req.prompt)
+  const blockedSlash = leadingSlash === null ? null : blockedNativeSlashCommand(leadingSlash.commandLine, cfg.nativeSubagents)
+  if (blockedSlash !== null) {
+    return { ok: false, text: '', conversationId: null, error: nativeSlashRefusalText(blockedSlash), durationMs: 0 }
+  }
   const timeoutMs = req.timeoutMs ?? cfg.timeoutMs
+  let printTimeoutMins = req.timeoutMs !== undefined
+    ? Math.max(1, Math.ceil(req.timeoutMs / 60_000))
+    : parsePrintTimeoutMinutes(cfg.printTimeout, cfg.printTimeoutMs, 60)
+  if (req.timeoutMs === undefined && cfg.maxTurnMinutes > 0 && printTimeoutMins > cfg.maxTurnMinutes) {
+    printTimeoutMins = cfg.maxTurnMinutes
+  }
   const baseArgs: string[] = [
     '--output-format', 'stream-json',
-    '--print-timeout', Math.max(1, Math.ceil(timeoutMs / 60_000)) + 'm',
+    '--print-timeout', `${printTimeoutMins}m`,
   ]
   const mode = (req.mode ?? cfg.permissionMode).trim()
   if (mode === 'skip') baseArgs.push('--dangerously-skip-permissions')
@@ -418,7 +450,16 @@ export async function runAgyOnce(
   if (agent !== '') baseArgs.push('--agent', agent)
   const effectiveModel = (req.model ?? cfg.defaultModel ?? '').trim()
   const resolvedModel = effectiveModel !== '' ? resolveModelSlug(effectiveModel) : ''
-  const orchestrator = isOrchestratorModel(resolvedModel)
+  if (!cfg.showOrchestration && isOrchestratorModel(resolvedModel)) {
+    return {
+      ok: false,
+      text: '',
+      conversationId: null,
+      error: 'Antigravity Orchestrator models are disabled (showOrchestration: false); use SWS or a standard model instead.',
+      durationMs: 0,
+    }
+  }
+  const orchestrator = cfg.showOrchestration && isOrchestratorModel(resolvedModel)
     ? buildOrchestratorSettingsObject(cfg)
     : undefined
   const rawAgySettings = (req.agySettings ?? cfg.agySettings).trim()
@@ -436,12 +477,23 @@ export async function runAgyOnce(
     if (learned.some((m) => m !== '' && sameModelId(m, effectiveModel))) activeEffort = ''
   }
 
-  let prompt = req.prompt
-  if (req.readPaths && req.readPaths.length > 0) {
+  const inlineIfAny = async (text: string): Promise<string> => {
+    if (!req.readPaths || req.readPaths.length === 0) return text
     const workDir = req.cwd && req.cwd.trim() !== '' ? req.cwd.trim() : (cfg.workspaceRoot !== '' ? cfg.workspaceRoot : process.cwd())
-    prompt = await inlineFiles(prompt, req.readPaths, workDir)
+    return inlineFiles(text, req.readPaths, workDir)
   }
-  prompt = stripNulBytes(prompt)
+  const banNative = req.banNativeSubagents === true && !cfg.nativeSubagents
+  let prompt = req.prompt
+  if (banNative && leadingSlash !== null) {
+    // Byte 0 stays the safe leading command, exactly like buildPromptPlan (#258).
+    prompt = formatWithLeadingAgySlash(
+      { commandLine: stripNulBytes(leadingSlash.commandLine), rest: '' },
+      nativeSubagentBanText() + stripNulBytes(await inlineIfAny(leadingSlash.rest)),
+    )
+  } else {
+    prompt = stripNulBytes(await inlineIfAny(prompt))
+    if (banNative) prompt = nativeSubagentBanText() + prompt
+  }
 
   const pool = deps.pool?.()
   const family = modelFamilyOf(effectiveModel || 'gemini')

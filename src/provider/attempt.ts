@@ -37,6 +37,7 @@ import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy
 import { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
+import { markRequestDone } from '../runtime/agy/reaper.ts'
 import type { SpawnLimiter } from './spawn-limiter.ts'
 import { readFileSync } from 'node:fs'
 import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
@@ -136,6 +137,8 @@ export interface AttemptInput {
   sessionKey: string
   workspaceRoot: string
   isAux: boolean
+  /** Image-generation call: it never delegates, so the native-subagent guard is off (issue #258). */
+  isImage?: boolean
   isBackgroundAux?: boolean
   account: ManagedAccount | undefined
   prompt: string
@@ -291,7 +294,7 @@ export function resolveEffectiveAgySettings(
   const baseSettings = (input.agySettings ?? input.cfg.agySettings).trim()
   const activeModel = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
   const effectiveModel = resolveModelSlug(activeModel)
-  const orchestrator = isOrchestratorModel(effectiveModel)
+  const orchestrator = input.cfg.showOrchestration && isOrchestratorModel(effectiveModel)
     ? buildOrchestratorSettingsObject(input.cfg, effortsForModel)
     : undefined
   return mergeOrchestratorIntoAgySettings(
@@ -315,6 +318,7 @@ export function resolveEffectiveAgySettings(
 export function orchestratorSettingsCoveredByAcp(
   input: Pick<AttemptInput, 'activeModel' | 'agySettings' | 'cfg'>,
 ): boolean {
+  if (!input.cfg.showOrchestration) return false
   if ((input.agySettings ?? input.cfg.agySettings).trim() !== '') return false
   const activeModel = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
   if (!isOrchestratorModel(resolveModelSlug(activeModel))) return false
@@ -433,9 +437,9 @@ export function createAttemptRecorder(
           state.streamCid = ev.conversationId
           tracker?.setConversationId(ev.conversationId)
         }
-        if (ev.kind === 'result' && ev.conversationId !== '') {
-          state.streamCid = ev.conversationId
-          tracker?.setConversationId(ev.conversationId)
+        if (ev.kind === 'result') {
+          if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
+          if (ev.conversationId !== '') { state.streamCid = ev.conversationId; tracker?.setConversationId(ev.conversationId) }
         }
         watchdog.trackStep(ev)
         rec.append(ev)
@@ -451,9 +455,9 @@ export function createAttemptRecorder(
     },
     drain: (onEvent) => {
       for (const ev of parser.flush()) {
-        if (ev.kind === 'result' && ev.conversationId !== '') {
-          state.streamCid = ev.conversationId
-          tracker?.setConversationId(ev.conversationId)
+        if (ev.kind === 'result') {
+          if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
+          if (ev.conversationId !== '') { state.streamCid = ev.conversationId; tracker?.setConversationId(ev.conversationId) }
         }
         rec.append(ev)
         if (typeof onEvent === 'function') {

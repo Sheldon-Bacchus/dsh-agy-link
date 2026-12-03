@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from '../helpers/client-render.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { formatElapsed, renderSubagentList, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
+import { filterVisibleSubagentItems, formatElapsed, renderSubagentList, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
 
 const t = ((key: string) => key) as never
 
@@ -39,6 +39,23 @@ test('renderSubagentList shows ONLY live subagents (agy keeps finished descripto
 	assert.equal(html.includes('Concept Artist'), false, 'finished rows must not render')
 	assert.equal(html.includes('subagent.finished'), false, 'no history section')
 	assert.ok(html.includes('subagent.running 1'))
+})
+
+test('issue #258: filterVisibleSubagentItems drops background run_command entries only', () => {
+	const items = [
+		item({ conversationId: 'sub-1', role: 'Builder' }),
+		item({ conversationId: 'task:run-42', role: 'Background Task', typeName: 'Background Task' }),
+		item({ conversationId: 'sub-2', role: 'Browser', typeName: 'Background Task' }),
+		item({ conversationId: 'taskish-3', role: 'Builder 2' }),
+	]
+	assert.deepEqual(
+		filterVisibleSubagentItems(items).map((it) => it.conversationId),
+		['sub-1', 'taskish-3'],
+		'only the task: prefix and the Background Task type are excluded; lookalikes survive',
+	)
+	// Older host payloads may omit both fields: keep them rather than hide real work.
+	const legacy = [{ role: 'Builder', lastAction: 'x', running: true }]
+	assert.deepEqual(filterVisibleSubagentItems(legacy), legacy)
 })
 
 test('renderSubagentList falls back to the empty state', () => {

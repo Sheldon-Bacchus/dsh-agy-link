@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.120-local.5 (local patch on v0.6.120)
+
+- **Add `nativeSubagents` opt-out toggle and fix ACP/header subagent duplication (`issue #258`).**
+  - Add `nativeSubagents: boolean` (default `true`, env `DSH_AGY_NATIVE_SUBAGENTS`) across config, `/config`, `/status`, 4-locale dictionaries, and `RuntimeControlsRows`.
+  - When `nativeSubagents: false`, inject prompt-level bans with live `bridgeServer` delegation route filtering (`src/provider/prompt.ts`), block native slash-command forwarding across `src/host/agy-slash-commands.ts` and `src/host/oneshot.ts` (`runAgyOnce` + `agy_ask` via `src/host/ask-tool.ts`), enforce RPC-lease-scoped ACP `session/request_permission` denial for all guarded native tools (`src/features/acp/native-subagent-gate.ts`, `src/features/acp/turn.ts`, `src/features/acp/client.ts`) with fail-closed `sessionId` checks (consistently exempting `isImage` turns across prompt and ACP), emit a deduplicated diagnostic step (`src/common/subagent-guard.ts`, `src/features/acp/run-attempt.ts`), and hide the header `SubagentControl` pill (`src/client/sections/SessionStatus.ts`).
+  - Fix ACP duplicate `SubagentTracker` mounting (`trackSubagents=false` in `runAcpAttempt`), deduplicate snapshots by `conversationId` preferring newest `lastAt` in `src/features/subagent/live.ts`, and filter `Background Task` (`task:*`) entries out of `SubagentControl` while preserving `OrchestrationButton` raw running counts (`src/client/sections/SubagentPanel.ts`, `src/client/sections/SessionStatus.ts`).
+
+## 0.6.120-local.4 (local patch on v0.6.120)
+
+- **Keep `BridgeSteps` active step lease retained across span cuts until the run settles or a newer step binds (`src/host/bridge-steps.ts`, `src/host/adapter.ts`).** Eliminates transient `noStep` / `unknown tool` drops when AGY issues parallel/chained MCP calls across span boundaries.
+
+## 0.6.120-local.3 (local patch on v0.6.120)
+
+- **Enforce `showOrchestration: false` end-to-end across UI, catalog/picker, HTTP routes, and execution.**
+  - Move `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title` registration into the reactive `showOrchestration` effect in `src/client/orchestration/tab.ts` so zero sidebar slots remain registered when disabled.
+  - Refresh DSH's model picker via `notifyPicker()` when `showOrchestration` changes (`src/transport/http/routes/config.ts`), strip `gemini-pro-orchestrator*` from `/status` `catalogModels`/`accountModels` (`src/transport/http/routes/status.ts`), and short-circuit `/orchestration` and `/tool-seats` when disabled.
+  - Block `gemini-pro-orchestrator*` execution in `resolveCallContext` (`src/provider/call-context.ts`) and `runAgyOnce` (`src/host/oneshot.ts`) when `showOrchestration: false` so SWS / DSH orchestration remains the sole orchestration path.
+
+## 0.6.120-local.1 (local patch on v0.6.120)
+
+- **Port(0.6.98-local.4): bound idle `agy.exe` CLI and bridged ACP processes and decouple `--print-timeout`.**
+  - Decouple default `--print-timeout` (`60m` / `printTimeoutMs: 3_600_000`) from `longToolIdleMinutes` (`240`) with `DSH_AGY_PRINT_TIMEOUT` / `DSH_AGY_PRINT_TIMEOUT_MS`.
+  - Restore CLI `agyReaper` (`src/runtime/agy/reaper.ts`, `agyIdleKillMs: 1_200_000`, `agyReaper: true`) tracking active CLI processes, marking `requestDone` on `result`, reaping in `finally`, and sweeping idle/done orphans periodically.
+  - Bound bridged (`|scope:`) ACP peers (`src/features/acp/pool-policy.ts`) once resident count reaches `max(4, maxProcesses)` by LRU-evicting idle unretained `|scope:` processes (preserving live/busy/retained peers and 4 concurrent bridged peers), and honor lower `agyIdleKillMs` in `shouldEvict`.
+- **Port(0.6.98-local.3): PTC-collapsed step unfolding and `run_code` dispatch (`src/host/mcp-ptc.ts`) + `bridge.mjs` `notifications/tools/list_changed` on `defer_execute_tool`.**
+- **Port(0.6.98-local.2): core-tool-preserving overflow guard (`src/host/mcp-toolbox.ts`, HTTP 503 `AGY_MCP_BUDGET_EXCEEDED`) layered after upstream Stage 1b/2 trimming and before `applyAlwaysLoadPolicy`.**
+
 ## 0.6.120 (2026-12-01)
 
 ### English

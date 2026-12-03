@@ -5,10 +5,14 @@
 // abort hook. Split out of client.ts to keep the transport file inside the
 // module size budget; it talks to the process through a structural interface so
 // the two files do not import each other.
+import type { NativeSubagentGate } from './native-subagent-gate.ts'
+
 export interface AcpTurnHost {
   subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void
   request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>
   cancelSession(sessionId: string): void
+  /** Session-scoped native-subagent guard (issue #258); absent in structural doubles. */
+  readonly nativeGuard?: NativeSubagentGate
 }
 
 export interface AcpPromptOptions {
@@ -31,6 +35,18 @@ export interface AcpPromptOptions {
   onScheduleRelease?: (info: { delayMs: number }) => void
   signal?: AbortSignal
   onUpdate: (update: Record<string, unknown>) => void
+  /**
+   * Deny AGY's native black-box subagent tools for this prompt (issue #258).
+   * `false` arms a per-session lease that is released only when the
+   * `session/prompt` RPC settles — not when this local turn returns.
+   */
+  nativeSubagents?: boolean
+  /**
+   * Called exactly once when the `session/prompt` RPC settles, or immediately
+   * when it could not be sent at all. The ACP process uses it to release the
+   * native-subagent lease at the true RPC boundary.
+   */
+  onRpcSettled?: () => void
 }
 
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
@@ -59,7 +75,16 @@ interface ScheduleCall {
 
 /** Stream one prompt to completion, enforcing the per-turn idle / wall-clock budgets. */
 export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Promise<Record<string, unknown>> {
+  // The guard lease spans the `session/prompt` RPC, never just this local turn: a
+  // timeout, abort or schedule release returns while agy may still send permission
+  // requests for the same round (issue #258). Release fires on the RPC settle.
+  const guardLease = opts.nativeSubagents === false ? (host.nativeGuard?.arm(opts.sessionId) ?? 0) : 0
+  const settleGuard = (): void => {
+    host.nativeGuard?.release(opts.sessionId, guardLease)
+    try { opts.onRpcSettled?.() } catch { /* diagnostics only: never mask the RPC result */ }
+  }
   if (opts.signal?.aborted) {
+    settleGuard()
     throw new Error('ACP session/prompt aborted')
   }
   const idleMs = Math.max(0, opts.idleTimeoutMs ?? opts.timeoutMs)
@@ -200,27 +225,37 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
               { type: 'text', text: opts.text },
             ]
           : [{ type: 'text', text: opts.text }]
-      host.request(
-        'session/prompt',
-        {
-          sessionId: opts.sessionId,
-          prompt: promptBlocks,
-        },
-        0,
-      ).then(
-        (res) => {
-          if (settled) return
-          settled = true
-          clearTimers()
-          resolve(res)
-        },
-        (err) => {
-          if (settled) return
-          settled = true
-          clearTimers()
-          reject(err instanceof Error ? err : new Error(String(err)))
-        },
-      )
+      // Each branch releases the guard BEFORE the `settled` guard: a locally
+      // released turn (timeout / schedule) still owns the RPC until agy answers.
+      const onRpcOk = (res: Record<string, unknown>): void => {
+        settleGuard()
+        if (settled) return
+        settled = true
+        clearTimers()
+        resolve(res)
+      }
+      const onRpcErr = (err: unknown): void => {
+        settleGuard()
+        if (settled) return
+        settled = true
+        clearTimers()
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+      try {
+        host.request(
+          'session/prompt',
+          {
+            sessionId: opts.sessionId,
+            prompt: promptBlocks,
+          },
+          0,
+        ).then(onRpcOk, onRpcErr)
+      } catch (err) {
+        // The request was never sent (process gone / closed pipe): no RPC will
+        // ever settle, so the lease must end here.
+        settleGuard()
+        throw err
+      }
     })
   } finally {
     clearTimers()

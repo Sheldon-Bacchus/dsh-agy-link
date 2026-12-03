@@ -26,9 +26,15 @@ export interface AgyAccountInfo {
 
 export interface BridgeLease {
   serverName: string
+  bridgeTools?: GenerateOptions['tools']
   bind(owner: string): string
   resume(): void
   close(): void
+  /**
+   * Defer closing this lease until `run` settles when a span cuts mid-turn,
+   * closing immediately if `run` is already settled.
+   */
+  retainUntilSettled?(run: { isSettled: boolean; onSettled(fn: () => void): () => void }): void
 }
 
 export type AgyGenerateOptions = Omit<GenerateOptions, 'purpose'> & {

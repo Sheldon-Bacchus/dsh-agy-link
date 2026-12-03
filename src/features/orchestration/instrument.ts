@@ -46,6 +46,8 @@ export interface TurnInstrumentation {
 
 export interface InstrumentTurnOptions {
   isAux: boolean
+  /** Disable the orchestration ledger when showOrchestration is false (keeps window learning & log filtering active). */
+  orchestrationEnabled?: boolean
   sessionKey: string
   conversationId: string
   /** Model driving this turn; stamped onto tool steps for seat attribution. */
@@ -57,7 +59,7 @@ export interface InstrumentTurnOptions {
 
 /** Build this turn's instrumentation. Never throws: attribution is cosmetic. */
 export function instrumentTurn(opts: InstrumentTurnOptions): TurnInstrumentation {
-  const ledger = !opts.isAux && opts.sessionKey !== ''
+  const ledger = !opts.isAux && opts.orchestrationEnabled !== false && opts.sessionKey !== ''
     ? attachOrchestration(opts.sessionKey, opts.conversationId)
     : null
   return {
@@ -112,7 +114,7 @@ export function instrumentTurn(opts: InstrumentTurnOptions): TurnInstrumentation
 }
 
 /** Start a fresh orchestration turn for one DSH turn (clears the previous round). */
-export function beginOrchestrationTurn(isAux: boolean, sessionKey: string, conversationId: string): void {
-  if (isAux || sessionKey === '') return
+export function beginOrchestrationTurn(isAux: boolean, sessionKey: string, conversationId: string, orchestrationEnabled = true): void {
+  if (isAux || !orchestrationEnabled || sessionKey === '') return
   attachOrchestration(sessionKey, conversationId).beginTurn()
 }

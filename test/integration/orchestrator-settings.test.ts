@@ -488,6 +488,13 @@ console.log(JSON.stringify({ type: 'result', status: 'SUCCESS', response: 'done'
     assert.equal(r2.ok, true)
     const args2 = JSON.parse(readFileSync(argvLog, 'utf8')) as string[]
     assert.equal(args2.includes('--settings'), false)
+
+    const rBlocked = await runAgyOnce(
+      { cfg: () => ({ ...cfg, showOrchestration: false }), bin: () => fakeBin },
+      { prompt: 'blocked task', model: 'gemini-pro-orchestrator-argon', cwd: dir },
+    )
+    assert.equal(rBlocked.ok, false)
+    assert.match(rBlocked.error ?? '', /showOrchestration: false/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

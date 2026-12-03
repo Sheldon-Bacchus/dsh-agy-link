@@ -10,7 +10,8 @@ import { killTree } from '../../runtime/agy/process.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../../runtime/agy/console.ts'
 import { withAgyQuietEnv } from '../../runtime/agy/env.ts'
 import { awaitAuthEvidence, classifyIdentity, readAuthEmailFromLog, type AuthEvidence } from './identity.ts'
-import { extractAvailableCommands, pickPermissionOption, type AvailableCommand, type JsonRpcResponse } from './protocol.ts'
+import { extractAvailableCommands, type AvailableCommand, type JsonRpcResponse } from './protocol.ts'
+import { NativeSubagentGate, nativeGuardPermissionOutcome } from './native-subagent-gate.ts'
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
 import { collectAdvertisedModelIds } from './session-models.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
@@ -87,6 +88,8 @@ export class AcpProcess extends EventEmitter {
   private readonly sessionConfigs = new Map<string, { mode: string; model: string; effort: string }>()
   /** Advertised model ids per session (atomic `${model}-${effort}` switch). */
   private readonly sessionModels = new Map<string, Set<string>>()
+  /** Per-session native black-box subagent guard: leases + close state (issue #258). */
+  readonly nativeGuard = new NativeSubagentGate()
   private buffer = ''
   /**
    * Rolling stderr window plus absolute character offsets, so a failure can be
@@ -124,10 +127,7 @@ export class AcpProcess extends EventEmitter {
   /** Live child pid, or null before start / after exit (stray reconciliation). */
   get pid(): number | null { return this.child?.pid ?? null }
   /** A `session/prompt` is still in flight — the child is mid-turn, however quiet (#182). */
-  get isBusy(): boolean {
-    for (const p of this.pending.values()) if (p.method === 'session/prompt') return true
-    return false
-  }
+  get isBusy(): boolean { return [...this.pending.values()].some((p) => p.method === 'session/prompt') }
   get sessionCount(): number { return this.openSessions.size }
   /** Tail of the process stderr (diagnostics / crash messages). */
   get stderr(): string { return this.stderrBuffer.slice(-4096) }
@@ -229,6 +229,7 @@ export class AcpProcess extends EventEmitter {
       this.openSessions.clear()
       this.sessionConfigs.clear()
       this.sessionModels.clear()
+      this.nativeGuard.clear()
       this.emit('exit', code, sig)
     })
     child.on('error', (err) => {
@@ -289,7 +290,9 @@ export class AcpProcess extends EventEmitter {
 
   private handleServerRequest(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
-      const outcome = pickPermissionOption(params, this.opts.permissionMode)
+      // Session-id validation, the native-subagent deny and the mode fallback live
+      // in native-subagent-gate.ts (#258); an unattributable request is cancelled.
+      const outcome = nativeGuardPermissionOutcome(this.nativeGuard, params, this.opts.permissionMode)
       this.writeLine({ jsonrpc: '2.0', id, result: { outcome } })
       return
     }
@@ -547,21 +550,27 @@ export class AcpProcess extends EventEmitter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    // Keep denying until the close RPC settles; a failed close keeps in-flight leases (#258).
+    this.nativeGuard.beginClose(sessionId)
     this.openSessions.delete(sessionId)
     this.sessionConfigs.delete(sessionId)
     this.sessionModels.delete(sessionId)
     this.rebuiltSessions.delete(sessionId)
     this.sessionListeners.delete(sessionId)
-    if (!this.isAlive()) return
-    await this.request('session/close', { sessionId }, 10_000).catch(() => undefined)
+    let closed = !this.isAlive()
+    try {
+      if (this.isAlive()) await this.request('session/close', { sessionId }, 10_000)
+      closed = true
+    } catch {
+      closed = !this.isAlive()
+    } finally {
+      this.nativeGuard.finishClose(sessionId, closed)
+    }
   }
 
   /** Graceful close: end stdin and let agy flush SQLite, then kill remainder. */
   async closeGracefully(timeoutMs: number): Promise<void> {
-    if (!this.isAlive()) {
-      this.close()
-      return
-    }
+    if (!this.isAlive()) { this.close(); return }
     const c = this.child
     try { c?.stdin?.end() } catch { /* ignore */ }
     const exited = await new Promise<boolean>((resolve) => {

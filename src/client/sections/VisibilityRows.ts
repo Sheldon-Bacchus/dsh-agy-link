@@ -13,7 +13,7 @@ interface VisibilityRowOptions {
 	t: Translator;
 	label: Parameters<Translator>[0];
 	desc: Parameters<Translator>[0];
-	key: 'showHeaderBadge' | 'showTranslateAction';
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration';
 	visible: boolean;
 	loadingAction: string | null;
 	setCfg: (key: string, value: unknown) => Promise<void>;
@@ -102,6 +102,24 @@ export function renderHeaderBadgeRow(args: {
 	});
 }
 
+/** Orchestration header button & right-sidebar tab visibility row. */
+export function renderOrchestrationRow(args: {
+	t: Translator;
+	status: StatusPayload;
+	loadingAction: string | null;
+	setCfg: (key: string, value: unknown) => Promise<void>;
+}): unknown {
+	return visibilityRow({
+		t: args.t,
+		loadingAction: args.loadingAction,
+		setCfg: args.setCfg,
+		label: 'config.showOrchestration',
+		desc: 'config.showOrchestrationDesc',
+		key: 'showOrchestration',
+		visible: args.status.showOrchestration !== false,
+	});
+}
+
 /** Returns the display rows; React flattens the array inside the parent's children. */
 export function renderVisibilityRows(args: {
 	t: Translator;
@@ -111,6 +129,7 @@ export function renderVisibilityRows(args: {
 }): unknown[] {
 	return [
 		renderHeaderBadgeRow(args),
+		renderOrchestrationRow(args),
 		...renderTranslateVisibilityRows(args),
 	];
 }
