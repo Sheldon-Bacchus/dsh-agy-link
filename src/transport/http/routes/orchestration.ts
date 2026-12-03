@@ -12,8 +12,12 @@ import type { HostServices } from '../../../host/services.ts'
 import { snapshotOrchestration } from '../../../features/orchestration/live.ts'
 import { queryParam, runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 
-function handleOrchestration(_services: HostServices, req: unknown, res: unknown): void {
+function handleOrchestration(services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
+    if (services?.getConfig?.()?.showOrchestration === false) {
+      sendJsonWithEtag(req, res as RawRes, 200, { ok: true, orchestration: null })
+      return
+    }
     const session = queryParam(req, 'session')
     sendJsonWithEtag(req, res as RawRes, 200, {
       ok: true,

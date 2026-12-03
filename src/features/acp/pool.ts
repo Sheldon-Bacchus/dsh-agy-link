@@ -5,6 +5,7 @@ import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
+import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -32,7 +33,6 @@ export class AcpSessionPool {
   private readonly draining = new Map<string, DrainingEntry>()
   private readonly maxProcesses: number
   private readonly maxScopedProcesses: number
-  private readonly idleTtlMs: number
   private sweepTimer: NodeJS.Timeout | null = null
   /** Stray `agy acp` reaper bookkeeping; null when the sweep is disabled. */
   private readonly straySweeper: StraySweeper | null
@@ -43,8 +43,7 @@ export class AcpSessionPool {
 
   constructor(private readonly opts: AcpPoolOptions) {
     this.maxProcesses = opts.maxProcesses ?? 4
-    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(this.maxProcesses * 4, 16)
-    this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
+    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(4, this.maxProcesses)
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
       : opts.strays
@@ -147,7 +146,7 @@ export class AcpSessionPool {
     if (existing) this.procs.delete(key)
 
     while (this.procs.size >= this.maxProcesses) {
-      const victimKey = this.pickCapacityVictim(this.procs.size >= this.maxScopedProcesses)
+      const victimKey = this.pickCapacityVictim()
       if (victimKey === null) break
       const victim = this.procs.get(victimKey)
       if (!victim) break
@@ -189,33 +188,15 @@ export class AcpSessionPool {
     return proc
   }
 
-  /** Oldest process first: idle un-scoped > retained un-scoped; evicts idle `|scope:` peers only once `maxScopedProcesses` is reached. */
-  private pickCapacityVictim(allowScoped: boolean): string | null {
-    let oldestFree: string | null = null
-    let oldestFreeAt = Infinity
-    let oldestAny: string | null = null
-    let oldestAnyAt = Infinity
-    let oldestScopedFree: string | null = null
-    let oldestScopedFreeAt = Infinity
-    for (const [k, p] of this.procs) {
-      if (p.isBusy || this.activeWork.hasRecentWorkerChildren(p.pid)) continue
-      if (k.includes('|scope:')) {
-        if (allowScoped && !this.hasProtectedSession(p) && p.lastUsedAt < oldestScopedFreeAt) {
-          oldestScopedFreeAt = p.lastUsedAt
-          oldestScopedFree = k
-        }
-        continue
-      }
-      if (p.lastUsedAt < oldestAnyAt) {
-        oldestAnyAt = p.lastUsedAt
-        oldestAny = k
-      }
-      if (!this.hasProtectedSession(p) && p.lastUsedAt < oldestFreeAt) {
-        oldestFreeAt = p.lastUsedAt
-        oldestFree = k
-      }
-    }
-    return oldestFree ?? oldestAny ?? (allowScoped ? oldestScopedFree : null)
+  /** Oldest process first: idle un-scoped > retained un-scoped; evicts idle `|scope:` peers once `maxScopedProcesses` (default `max(4, maxProcesses)`) is reached. */
+  private pickCapacityVictim(): string | null {
+    return pickPoolCapacityVictim(this.procs.entries(), {
+      maxProcesses: this.maxProcesses,
+      maxBridgedProcesses: this.maxScopedProcesses,
+      size: this.procs.size,
+      isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
+      isRetained: (p) => this.hasProtectedSession(p),
+    })
   }
 
   /**
@@ -425,10 +406,19 @@ export class AcpSessionPool {
     return out
   }
 
+  private agyIdleKillMs(): number | undefined {
+    try {
+      return this.opts.cfg()?.agyIdleKillMs
+    } catch {
+      return undefined
+    }
+  }
+
   // A live turn or standing background work is never idle; otherwise check live worker children before evicting.
   private shouldEvict(p: AcpProcess, now: number): boolean {
     if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
-    return now - p.lastUsedAt > this.idleTtlMs && !this.hasProtectedSession(p, now)
+    const ttlMs = effectiveAcpIdleTtlMs(this.opts.idleTtlMs, this.agyIdleKillMs())
+    return now - p.lastUsedAt > ttlMs && !this.hasProtectedSession(p, now)
   }
   evictIdle(now = Date.now()): number {
     let evicted = 0

@@ -2,6 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -133,6 +134,10 @@ export class BridgeSteps {
     const step = this.active.get(token)
     return step && !step.signal.aborted ? step : undefined
   }
+
+  toolSetOf(agent: object): StepToolSet | undefined {
+    return this.assemblies.get(agent)?.toolSet
+  }
 }
 
 export function observeBridgeAssemblies(ctx: Context, steps: BridgeSteps, enabled: () => boolean): void {
@@ -195,7 +200,16 @@ export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Paramet
   // a live capability token captured inside the agent's own active driver.
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator)
-  return lease && { ...lease, serverName }
+  if (!lease) return
+  let bridgeTools: StepSchemas | undefined = options.tools
+  if (agent && options.tools && isPtcCollapsedSchemas(options.tools)) {
+    const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined
+    const toolSet = steps.toolSetOf(agent)
+    if (toolsSvc && toolSet) {
+      bridgeTools = resolveStepSchemas({ agent, toolSet, schemas: options.tools }, toolsSvc)
+    }
+  }
+  return { ...lease, serverName, ...(bridgeTools ? { bridgeTools } : {}) }
 }
 
 export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (lease?: BridgeLease) => AsyncIterable<T>) {
