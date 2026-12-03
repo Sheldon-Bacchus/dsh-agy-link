@@ -1,4 +1,5 @@
 import { bridgeAllows, projectBridgeTools } from '../common/bridge-tools.ts'
+import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
 // this hop (trailing user/tool selection, binding lookup/invalidation, history
@@ -161,8 +162,15 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     newlySentImageIds.push(...staged.stagedIds)
     stagedImages.push(...staged.stagedImages)
   }
-  const routing = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
+  const bridgeHint = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
+  const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
+  const routing = bridgeHint + subagentHint
+  // A host-declared auxiliary purpose (issue #262) gets its system slot only
+  // when it explicitly supplied one: dsh-timeline's level-0 report forbids
+  // tools and must not inherit the main prompt, while its level-1+ summaries
+  // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
+    || (ctx.isCustomAux && typeof options.system === 'string' && options.system !== '')
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined
   const maxBytes = promptBudgetBytes(cfg)

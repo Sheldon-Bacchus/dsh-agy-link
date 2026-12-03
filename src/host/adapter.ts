@@ -9,7 +9,7 @@ import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import { resolveCallContext, effectivePermissionMode } from '../provider/call-context.ts'
 import { purposePolicy } from '../provider/purpose-policy.ts'
 import { driveSpan as driveSpanImpl } from '../provider/span.ts'
-import { EffortPolicy } from '../provider/effort-policy.ts'
+import { EffortPolicy, resolveAttemptEffort } from '../provider/effort-policy.ts'
 import { FailoverBudget } from '../provider/failover-budget.ts'
 import { SpawnLimiter } from '../provider/spawn-limiter.ts'
 import { listAvailableModels, resolveModelInfo, type ModelResolutionDeps } from '../provider/model-resolution.ts'
@@ -31,7 +31,7 @@ import { Err, accountsShareSingleEgress, PROVIDER_ID, type PluginConfig } from '
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
-import { defaultEffortFor, findEntry, resolveModelSlug } from './models.ts'
+import { findEntry, resolveModelSlug } from './models.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { classifyPlanToolContinuation, isGoalToolContinuation, isPlanMode, resolveGoalContext } from './dsh-goal.ts'
 import { classifyAskToolContinuation } from './dsh-ask.ts'
@@ -236,7 +236,7 @@ export class AgyAdapter extends LlmAdapter {
       ...(this.deps.sessionCwd === undefined ? {} : { sessionCwd: (id: string) => this.deps.sessionCwd?.(id) }),
       warnOnce: (key: string, message: string) => this.warnOnce(key, message),
     })
-    const { bin, isReview, isTitle, isCompaction, isTranslate, isImage, isAux } = ctx
+    const { bin, isReview, isTitle, isCompaction, isTranslate, isImage, isAux, isCustomAux } = ctx
     const { permissionMode, sessionKey, workspaceRoot, isCodeMode, hasToolSupport } = ctx
     if (!isAux) this.bridgeDiagnostic = diagnoseBridge(cfg, options.tools, (key, msg, level) =>
       logOnce(this.warnedKeys, key, () => this.deps.log?.(msg, level)))
@@ -245,8 +245,12 @@ export class AgyAdapter extends LlmAdapter {
     const isTranslateSession = translateSession !== null
     // DSH synthetic lifecycle continuations: short-circuit on goal completion
     // or dismissed plan review; approved/keep-planning must run agy next.
-    if (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
-      || classifyAskToolContinuation(options.messages) === 'pending') {
+    // A host-declared auxiliary call carries the main session history as its
+    // message prefix (dsh-timeline level 0), so those synthetic turns belong to
+    // the main conversation and must not decide this background call's outcome
+    // (issue #262).
+    if (!isCustomAux && (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
+      || classifyAskToolContinuation(options.messages) === 'pending')) {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
@@ -264,7 +268,9 @@ export class AgyAdapter extends LlmAdapter {
     // directly — issue #233): the goal completion, the plan exit, the question card.
     const bridgeTools = resolveBridgeToolSupport(options.tools, options.system, { planActive: isPlanMode(options.messages, options.system, livePlanMode), aux: isAux })
     // Native tool mirroring continuation spans (v0.3): resume live RunRecording without re-running prompt assembly.
-    const continuation = detectContinuation(options.messages)
+    // Same reason: resuming a main-session recording from a background report's
+    // borrowed history would replay the wrong turn (issue #262).
+    const continuation = isCustomAux ? null : detectContinuation(options.messages)
     if (continuation !== null) {
       const rec = this.deps.runs.get(continuation.runId)
       // Do not re-drive a settled recording that failed account-scoped or lacks finishable events:
@@ -301,31 +307,15 @@ export class AgyAdapter extends LlmAdapter {
     const rawModel = options.model
     const model = resolveModelSlug(rawModel)
     const entry = findEntry(catalog, model)
-    const isGemini = (model === '' ? cfg.defaultModel : model).toLowerCase().startsWith('gemini')
-    // The catalog is advisory (the fallback list may be stale): accept unknown
-    // ids, but validate explicit reasoning efforts against known entries.
-    let effort: string | undefined
-    if (isGemini && !suppressEffort) {
-      if (this.isEffortUnsupported(model)) {
-        // agy told us this model takes no --effort (issue #67). Asking again
-        // would fail the whole invocation, so the flag is dropped silently —
-        // the requested level is simply not selectable on this agy build.
-        effort = undefined
-      } else if (policy.pinLowEffort) {
-        effort = 'low'
-      } else if (options.reasoningEffort !== undefined) {
-        const wanted = String(options.reasoningEffort)
-        if (entry && entry.efforts === null) {
-          throw new LlmError('model ' + model + ' has no selectable reasoning efforts', Err.UNSUPPORTED_REASONING_EFFORT)
-        }
-        if (entry && entry.efforts && !entry.efforts.includes(wanted)) {
-          throw new LlmError('reasoning effort ' + wanted + ' is not supported by ' + model, Err.UNSUPPORTED_REASONING_EFFORT)
-        }
-        effort = wanted
-      } else if (entry && entry.efforts) {
-        effort = defaultEffortFor(entry, cfg)
-      }
-    }
+    const effort = resolveAttemptEffort({
+      model,
+      cfg,
+      entry,
+      requestedEffort: options.reasoningEffort,
+      suppressEffort,
+      pinLowEffort: policy.pinLowEffort,
+      isEffortUnsupported: (m) => this.isEffortUnsupported(m),
+    })
 
     const messages = options.messages
 
@@ -547,6 +537,7 @@ export class AgyAdapter extends LlmAdapter {
       spawnLimiter: this.spawnLimiter,
       ...(this.deps.runAcp === undefined ? {} : { runAcp: this.deps.runAcp }),
       ...(this.deps.agyVersion === undefined ? {} : { agyVersion: this.deps.agyVersion }),
+      ...(this.deps.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: this.deps.resolveAgyVersion }),
       ...(this.deps.backgroundObserver === undefined ? {} : { backgroundObserver: this.deps.backgroundObserver }),
       ...(this.deps.appendAcpNotice === undefined ? {} : { appendAcpNotice: this.deps.appendAcpNotice }),
       ...(this.deps.noteAcpReport === undefined ? {} : { noteAcpReport: this.deps.noteAcpReport }),

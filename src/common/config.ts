@@ -6,7 +6,7 @@ import { defaultConfig, type AgyTransportMode, type PermissionMode, type PluginC
 import { MIN_WARMUP_INTERVAL_HOURS } from './timeouts.ts'
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 export interface OverridesFile { [key: string]: unknown }
 
@@ -146,7 +146,13 @@ export function resolveConfig(
   const base = defaultConfig()
   const e = entry ?? {}
   const layers: Array<Record<string, unknown>> = [overrides, e]
+  // Runtime overrides may explicitly clear a string setting to `''` even when
+  // the Cordis entry supplied a non-empty value; entry layers still skip `''`
+  // because cordis.patch.yml defaults unset env vars to `''`.
   const get = (k: string): unknown => {
+    if (Object.prototype.hasOwnProperty.call(overrides, k) && overrides[k] !== undefined && overrides[k] !== null) {
+      return overrides[k]
+    }
     for (const l of layers) if (l[k] !== undefined && l[k] !== null && l[k] !== '') return l[k]
     return undefined
   }
@@ -197,6 +203,7 @@ export function resolveConfig(
     allowAuxiliary: asBool(get('allowAuxiliary')) ?? base.allowAuxiliary,
     compactionMaxChars: asNum(get('compactionMaxChars')) ?? base.compactionMaxChars,
     workspaceRoot: asString(get('workspaceRoot')) ?? base.workspaceRoot,
+    addDirs: asStringArray(get('addDirs')) ?? base.addDirs,
     fallbackModels: Array.isArray(get('fallbackModels'))
       ? (get('fallbackModels') as unknown[]).filter(
           (x): x is PluginConfig['fallbackModels'][number] =>
@@ -211,6 +218,7 @@ export function resolveConfig(
     mediaMaxBytes: asNum(get('mediaMaxBytes')) ?? base.mediaMaxBytes,
     mediaMaxImages: asNum(get('mediaMaxImages')) ?? base.mediaMaxImages,
     mcpBridge: asBool(get('mcpBridge')) ?? base.mcpBridge,
+    mcpSchemaDoctor: asBool(get('mcpSchemaDoctor')) ?? base.mcpSchemaDoctor,
     mcpBridgeScope: [env.DSH_AGY_MCP_BRIDGE_SCOPE, overrides.mcpBridgeScope, e.mcpBridgeScope]
       .find(value => value === 'all' || value === 'host-only') ?? base.mcpBridgeScope,
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
@@ -250,6 +258,8 @@ export function resolveConfig(
     translateMinIntervalMs: asNum(get('translateMinIntervalMs')) ?? base.translateMinIntervalMs,
     showHeaderBadge: asBool(get('showHeaderBadge')) ?? base.showHeaderBadge,
     showTranslateAction: asBool(get('showTranslateAction')) ?? base.showTranslateAction,
+    showOrchestration: asBool(get('showOrchestration')) ?? base.showOrchestration,
+    nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents,
     poolWideCatalog: asBool(get('poolWideCatalog')) ?? base.poolWideCatalog,
     imageModel: asString(get('imageModel')) ?? base.imageModel,
     imageEffort: asString(get('imageEffort')) ?? base.imageEffort,
@@ -329,11 +339,11 @@ export function resolveConfig(
   if (env.DSH_AGY_CONTEXT_WINDOW) {
     const w = asNum(env.DSH_AGY_CONTEXT_WINDOW)
     if (w !== undefined && w > 0) cfg.contextWindowDefault = Math.floor(w)
-  {
+  }
+  if (env.DSH_AGY_PROMPT_MAX_BYTES) {
     const b = asNum(env.DSH_AGY_PROMPT_MAX_BYTES)
     // Range is enforced where it is used (promptBudgetBytes); junk keeps the current value.
     if (b !== undefined && Number.isFinite(b)) cfg.promptMaxBytes = Math.floor(b)
-  }
   }
   if (env.DSH_AGY_MAX_TOKENS) {
     const m = asNum(env.DSH_AGY_MAX_TOKENS)
@@ -354,6 +364,11 @@ export function resolveConfig(
     if (list && list.length > 0) cfg.selectedModels = list
   }
   if (env.DSH_AGY_WORKSPACE_ROOT) cfg.workspaceRoot = env.DSH_AGY_WORKSPACE_ROOT
+  if (env.DSH_AGY_ADD_DIRS !== undefined) {
+    const sepRe = delimiter === ';' ? /[;,\n]/ : /[:,\n]/
+    const list = asStringArray(env.DSH_AGY_ADD_DIRS.split(sepRe))
+    if (list) cfg.addDirs = list
+  }
   if (env.DSH_AGY_MEDIA_DIR) cfg.mediaDir = env.DSH_AGY_MEDIA_DIR
   if (env.DSH_AGY_MEDIA_TTL_MS) {
     const t = asNum(env.DSH_AGY_MEDIA_TTL_MS)
@@ -362,6 +377,10 @@ export function resolveConfig(
   if (env.DSH_AGY_MCP_BRIDGE !== undefined) {
     const b = asBool(env.DSH_AGY_MCP_BRIDGE)
     if (b !== undefined) cfg.mcpBridge = b
+  }
+  if (env.DSH_AGY_MCP_SCHEMA_DOCTOR !== undefined) {
+    const sd = asBool(env.DSH_AGY_MCP_SCHEMA_DOCTOR)
+    if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
   if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST
   if (env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES !== undefined) {
@@ -442,6 +461,14 @@ export function resolveConfig(
   if (env.DSH_AGY_SHOW_TRANSLATE_ACTION !== undefined) {
     const sta = asBool(env.DSH_AGY_SHOW_TRANSLATE_ACTION)
     if (sta !== undefined) cfg.showTranslateAction = sta
+  }
+  if (env.DSH_AGY_SHOW_ORCHESTRATION !== undefined) {
+    const so = asBool(env.DSH_AGY_SHOW_ORCHESTRATION)
+    if (so !== undefined) cfg.showOrchestration = so
+  }
+  if (env.DSH_AGY_NATIVE_SUBAGENTS !== undefined) {
+    const ns = asBool(env.DSH_AGY_NATIVE_SUBAGENTS)
+    if (ns !== undefined) cfg.nativeSubagents = ns
   }
   if (env.DSH_AGY_POOL_WIDE_CATALOG !== undefined) {
     const pwc = asBool(env.DSH_AGY_POOL_WIDE_CATALOG)

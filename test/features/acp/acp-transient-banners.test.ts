@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Message } from '@deepseek-ai/dsh-llm'
-import { defaultConfig, Err } from '../../../src/common/types.ts'
+import { defaultConfig, Err, extractAgyFailureBanner, isTransientUpstreamBanner } from '../../../src/common/types.ts'
 import { AcpProcess, AcpSessionPool, runAcpAttempt } from '../../../src/features/acp/index.ts'
 import { failureBannerAfter, isAgyFailureBanner } from '../../../src/features/acp/settle.ts'
 import { buildPromptFailure } from '../../../src/features/acp/prompt-failure.ts'
@@ -116,11 +116,35 @@ function makeFakeProc(
   return ee
 }
 
-test('isAgyFailureBanner recognises 401/503/504 transient status banners without false positives', () => {
+test('isAgyFailureBanner recognises 401/404/503/504 transient status banners without false positives', () => {
   assert.equal(isAgyFailureBanner('⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.'), true)
+  assert.equal(isAgyFailureBanner('⚠ NOT_FOUND (code 404): Requested entity was not found.'), true)
+  // The anchor is the status glyph: a tool's own "not found", or prose that
+  // merely quotes the status, must never end the turn as an upstream failure.
+  for (const lookAlike of [
+    'File not found: src/foo.ts',
+    'Error: tool read_file not found',
+    'NOT_FOUND (code 404)',
+    'The API returned NOT_FOUND (code 404) for that model; see logs.',
+  ]) {
+    assert.equal(isAgyFailureBanner(lookAlike), false, lookAlike)
+  }
   assert.equal(isAgyFailureBanner('⚠️ UNAVAILABLE (code 503): The service is currently unavailable.'), true)
   assert.equal(isAgyFailureBanner('⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout'), true)
+  assert.equal(isAgyFailureBanner('⚠ INTERNAL (code 500): Internal error encountered.'), true)
+  assert.equal(isAgyFailureBanner('⚠ NOT_FOUND (code 404): Requested entity was not found.'), true)
+  assert.equal(isAgyFailureBanner('⚠ There was a network issue connecting to the server, please try again.'), true)
+  assert.equal(isAgyFailureBanner('⚠ Our servers are experiencing high traffic right now, please try again in a minute.'), true)
+  assert.equal(isAgyFailureBanner('⚠ Model produced invalid output.'), true)
+  assert.equal(isAgyFailureBanner('⚠ You do not have a valid license of this product. (#3501)'), true)
   assert.equal(isAgyFailureBanner('⚠ failed to construct the executor: proxyconnect tcp'), true)
+  assert.equal(isTransientUpstreamBanner('⚠ There was a network issue connecting to the server, please try again.'), true)
+  assert.equal(isTransientUpstreamBanner('⚠ Our servers are experiencing high traffic right now, please try again in a minute.'), true)
+  assert.equal(isTransientUpstreamBanner('⚠ Model produced invalid output.'), true)
+  assert.equal(isTransientUpstreamBanner('⚠ You do not have a valid license of this product. (#3501)'), false)
+  assert.equal(isTransientUpstreamBanner('plan model not specified'), false)
+  assert.equal(extractAgyFailureBanner('Checked files.\nLine 2.\n⚠ There was a network issue connecting to the server, please try again.'), '⚠ There was a network issue connecting to the server, please try again.')
+  assert.equal(extractAgyFailureBanner('Checked files.\n⚠ There was a network issue connecting to the server, please try again.\nAll recovered.'), undefined)
   // Normal assistant prose carrying a warning symbol must NOT be intercepted.
   assert.equal(isAgyFailureBanner('⚠ 端口 8080 已被占用，请先停掉旧服务。'), false)
   // Longer multi-line answers that happen to mention a status code must NOT match.
@@ -130,9 +154,10 @@ test('isAgyFailureBanner recognises 401/503/504 transient status banners without
   )
 })
 
-test('banner-only transient 401/503/504 turn discards the ACP process and retries over CLI', async () => {
+test('banner-only transient 401/404/503/504 turn discards the ACP process and retries over CLI', async () => {
   const cases = [
     '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.',
+    '⚠ NOT_FOUND (code 404): Requested entity was not found.',
     '⚠ UNAVAILABLE (code 503): The service is currently unavailable.',
     '⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout',
   ]
@@ -166,10 +191,11 @@ test('banner-only transient 401/503/504 turn discards the ACP process and retrie
   }
 })
 
-test('trailing 401/503/504 banner after tool calls fails cleanly without leaking prose or quarantining AUTH', async () => {
+test('trailing 401/404/503/504 banner after tool calls fails cleanly without leaking prose or quarantining AUTH', async () => {
   const cases: Array<{ banner: string; expectedCode: string }> = [
     { banner: '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.', expectedCode: Err.PROCESS_EXIT },
-    { banner: '⚠ UNAVAILABLE (code 503): The service is currently unavailable.', expectedCode: Err.PROCESS_EXIT },
+    { banner: '⚠ NOT_FOUND (code 404): Requested entity was not found.', expectedCode: Err.PROCESS_EXIT },
+    { banner: '⚠ UNAVAILABLE (code 503): The service is currently unavailable.', expectedCode: Err.OVERLOADED },
     { banner: '⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout', expectedCode: Err.NETWORK },
   ]
   for (const { banner, expectedCode } of cases) {
@@ -341,6 +367,162 @@ test('AcpProcess exit error omits trailing colon when stderr is empty and append
         return true
       },
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ACP mid-turn transient banner after tool calls auto-retries on the same session and succeeds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-mid-retry-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    const logs: string[] = []
+    const prompts: string[] = []
+    let call = 0
+    const pool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { text: string; onUpdate?: (u: Record<string, unknown>) => void }) => {
+          call += 1
+          prompts.push(opts.text)
+          if (call === 1) {
+            opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-mid-1', name: 'read_file', status: 'in_progress', rawInput: { path: 'a.ts' } })
+            opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-mid-1', name: 'read_file', status: 'completed', rawOutput: 'ok' })
+            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ There was a network issue connecting to the server, please try again.' } })
+            return { stopReason: 'end_turn' }
+          }
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered mid-turn reply.' } })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(pool, makeDeps(store, { log: (m) => logs.push(m) }), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(rec.failureInfo, null, `expected green recovery, got ${rec.failureInfo?.message}`)
+      assert.equal(call, 2)
+      assert.equal(prompts[1], 'Continue and provide your response.')
+      assert.ok(logs.some((l) => l.includes('acp mid-turn transient retry (1/2)')), logs.join(' | '))
+      const texts: string[] = []
+      for (let i = 0; i < rec.length; i++) {
+        const ev = rec.eventAt(i)
+        if (ev?.kind === 'step' && ev.stepKind === 'text') texts.push(ev.text)
+      }
+      assert.equal(texts.some((t) => t.includes('network issue')), false)
+      assert.ok(texts.some((t) => t.includes('Recovered mid-turn reply.')))
+    } finally {
+      pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ACP mid-turn non-transient policy banner (#3501) fails immediately without mid-turn retry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-policy-banner-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    let call = 0
+    const pool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          call += 1
+          opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-pol-1', name: 'read_file', status: 'in_progress', rawInput: { path: 'a.ts' } })
+          opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-pol-1', name: 'read_file', status: 'completed', rawOutput: 'ok' })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ You do not have a valid license of this product. (#3501)' } })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(pool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(call, 1, 'non-transient license banner must not waste mid-turn retries')
+      assert.equal(rec.failureInfo?.code, Err.AGY_ERROR)
+      assert.match(rec.failureInfo?.message ?? '', /#3501/)
+    } finally {
+      pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ACP split-chunk 503 banner before output stays gated, falls back to CLI when empty, and classifies OVERLOADED with backoff after tool calls', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-split-503-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    let emptyProcClosed = false
+    const emptyPool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNAVAILABLE (code 503): ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The service is currently unavailable.' } })
+          return { stopReason: 'end_turn' }
+        }
+        base.close = () => {
+          emptyProcClosed = true
+          ;(base as unknown as { alive: boolean }).alive = false
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(emptyPool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.equal(rec, null, 'split 503 banner with no real output must fall back to CLI')
+      assert.equal(emptyProcClosed, true)
+    } finally {
+      emptyPool.dispose()
+    }
+
+    let retryCalls = 0
+    const retryPool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          retryCalls += 1
+          if (retryCalls === 1) {
+            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Model produced invalid output.' } })
+            return { stopReason: 'end_turn' }
+          }
+          if (retryCalls === 2) {
+            opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-503-1', name: 'read_file', status: 'in_progress', rawInput: { path: 'a.ts' } })
+            opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-503-1', name: 'read_file', status: 'completed', rawOutput: 'ok' })
+          }
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNAVAILABLE (code 503): ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The service is currently unavailable.' } })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(retryPool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(retryCalls, 4, 'self-heal then 2 mid-turn retries must use live flags() getter')
+      assert.equal(rec.failureInfo?.code, Err.OVERLOADED)
+      assert.ok((rec.failureInfo?.retryAfterMs ?? 0) > 0, '503 exhaustion must include retryAfterMs backoff')
+    } finally {
+      retryPool.dispose()
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

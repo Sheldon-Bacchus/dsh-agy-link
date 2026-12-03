@@ -5,17 +5,17 @@
 // advertises `agentCapabilities._meta.antigravity.tier: true` on `initialize` and
 // attaches `_meta.antigravity.tier` to `session/resume`, `session/load`, and
 // `session/new` without invoking `authenticate` (no browser popup).
-import { spawn, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import type { AccountPlanTier, ManagedAccount } from '../common/pool-types.ts'
 import { parseAcpPlanTier } from '../common/plan-tier.ts'
 import { CLI_USAGE_TIMEOUT_RETRY_MS } from '../common/timeouts.ts'
-import { isCmdShim, windowsQuote } from '../runtime/agy/bin.ts'
+import { spawnAcpChild } from '../features/acp/spawn.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../runtime/agy/console.ts'
-import { nodeScriptEnv, supportsSshIsolation, withAgyQuietEnv } from '../runtime/agy/env.ts'
+import { supportsSshIsolation, withAgyQuietEnv } from '../runtime/agy/env.ts'
 import { killTree } from '../runtime/agy/process.ts'
 import { preemptAgyAutoUpdate } from './auto-updater.ts'
-import { credentialSlotMutex } from './credential-slot.ts'
+import { acquireCrossProcessSlotLock, credentialSlotMutex } from './credential-slot.ts'
 
 export interface ReadAgyAcpPlanTierOptions {
   bin: string
@@ -26,33 +26,8 @@ export interface ReadAgyAcpPlanTierOptions {
 }
 
 function spawnAcpProbeChild(bin: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
-  const isWin = process.platform === 'win32'
-  const detached = !isWin
-  if (isWin && isCmdShim(bin)) {
-    return spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', [bin, 'acp'].map(windowsQuote).join(' ')], {
-      cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsVerbatimArguments: true,
-      windowsHide: true,
-    })
-  }
-  if (/\.(?:m?js|cjs)$/i.test(bin)) {
-    return spawn(process.execPath, [bin, 'acp'], {
-      cwd,
-      env: nodeScriptEnv(env),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      detached,
-    })
-  }
-  return spawn(bin, ['acp'], {
-    cwd,
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-    detached,
-  })
+  // Reuse the shared ACP launcher and disable telemetry on probe-only runs.
+  return spawnAcpChild({ bin, cwd }, ['acp', '--disable-telemetry'], env)
 }
 
 function serverSupportsAcpTier(initResult: Record<string, unknown>): boolean {
@@ -203,6 +178,7 @@ export interface ProbeCliPlanTierDeps {
   skipUntil: Map<string, number>
   cliSlotHoldsAccount: (account: ManagedAccount) => Promise<boolean>
   prepareCliToken: (account: ManagedAccount, withSlotSync?: boolean) => Promise<boolean>
+  poolDir?: string
   readTier?: typeof readAgyAcpPlanTier
 }
 
@@ -229,6 +205,7 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
   }
 
   let releaseMutex: (() => void) | null = null
+  let releaseFileLock: (() => void) | null = null
   if (process.platform === 'win32') {
     try {
       releaseMutex = await credentialSlotMutex.acquire({
@@ -236,7 +213,14 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
         pollMs: 500,
         shouldProceed: () => true,
       })
+      if (deps.poolDir) {
+        releaseFileLock = await acquireCrossProcessSlotLock(deps.poolDir, {
+          timeoutMs: 4_000,
+          holder: 'acp-tier-probe',
+        })
+      }
     } catch {
+      releaseMutex?.()
       return null
     }
   }
@@ -248,6 +232,7 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
     else skipUntil.delete(account.id)
     return tier
   } finally {
+    try { releaseFileLock?.() } catch { /* ignore */ }
     releaseMutex?.()
   }
 }

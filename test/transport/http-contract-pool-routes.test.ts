@@ -234,7 +234,7 @@ test('/pool mutation routes forward ids/params and always answer 200', async () 
 
   const mode = await invoke(s.route('/plugins/agy-link/pool/mode'), fakeReq('POST', '/', { mode: 'round-robin' }))
   assert.equal(mode.status(), 200)
-  assert.deepEqual(pool.callsTo('setMode'), [['round-robin']])
+  assert.deepEqual(pool.callsTo('setMode'), [['sequential']])
   // Anything else collapses to sequential.
   const modeBad = await invoke(s.route('/plugins/agy-link/pool/mode'), fakeReq('POST', '/', { mode: 'nonsense' }))
   assert.equal(modeBad.status(), 200)
@@ -300,4 +300,50 @@ test('/pool/import falls back to the configured proxy and trims the body value',
   const withBodyProxy = await invoke(s.route('/plugins/agy-link/pool/import'), fakeReq('POST', '/', { token: '1//rt', alias: 'x', proxyUrl: '  http://body-proxy:1  ' }))
   assert.equal(withBodyProxy.status(), 200)
   assert.deepEqual(imported.at(-1), ['1//rt', 'x', 'http://body-proxy:1'])
+})
+
+test('pool GET and POST routes mask embedded proxy credentials in returned snapshots', async () => {
+  const secretProxy = 'http://alice:supersecret@proxy.internal:8080'
+  const acc = {
+    id: 'acc_secret',
+    alias: 'secret',
+    dir: '/tmp/secret',
+    enabled: true,
+    createdAt: 1,
+    proxyUrl: secretProxy,
+    cooldowns: {},
+    quotas: {},
+  }
+  const poolData = {
+    version: 1,
+    mode: 'sequential',
+    defaultCooldownMs: 900_000,
+    maxCooldownMs: 3_600_000,
+    systemProxy: 'http://bob:hunter2@sys.internal:3128',
+    accounts: [acc],
+  }
+  const double = poolDouble({
+    getPoolData: () => poolData,
+    getAccount: () => acc,
+    getAccounts: () => [acc],
+    setAccountEnabled: () => true,
+    setAccountProxy: () => true,
+    setActiveAccount: () => true,
+  })
+  const s = setup({ pool: double.pool })
+
+  for (const [path, body] of [
+    ['/plugins/agy-link/pool', undefined],
+    ['/plugins/agy-link/pool/enable', { id: 'acc_secret', enabled: true }],
+    ['/plugins/agy-link/pool/proxy', { id: 'acc_secret', proxyUrl: secretProxy }],
+    ['/plugins/agy-link/pool/set-active', { id: 'acc_secret', family: 'google' }],
+    ['/plugins/agy-link/pool/clear-cooldown', { id: 'acc_secret', family: 'google' }],
+  ] as const) {
+    const req = body ? fakeReq('POST', '/', body) : fakeReq('GET')
+    const res = await invoke(s.route(path), req)
+    assert.equal(res.status(), 200)
+    const serialized = JSON.stringify(res.json())
+    assert.equal(serialized.includes('supersecret'), false, `${path} must mask account proxyUrl password`)
+    assert.equal(serialized.includes('hunter2'), false, `${path} must mask systemProxy password`)
+  }
 })

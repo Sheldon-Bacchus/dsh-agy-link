@@ -7,6 +7,13 @@
 - 抽取顺序按"纯函数 → 无状态分支 → 有状态协作"进行，避免一次动多个概念。
 - 每次抽取后 `check`/`lint:budget`/`build`/`test` 必须全绿，行为不变（已有测试即回归网）。
 
+## 2026-12-03 扫描（428 模块 / 79,507 行 / 0 环 / 0 方向违规；测试 247 文件 / 59,543 行）
+
+- 门禁：`check` / `lint:arch` / `lint:budget` / `build` 全绿；串行全量 **2242 项，2240 pass，2 skipped**。
+- 模块：无 >600 行；最高 `features/acp/run-attempt.ts` 582、`provider/attempt.ts` 575、`index.ts` 569、`provider/mapper/event-mapper.ts` 568。
+- 唯一发现：`media-route` 的四斜杠 `file:////C:/…` 在 Windows 返回 null（Linux CI 覆盖不到）→ 已修复并随 0.6.128 发布。
+- 结论：除上述修复外无高 ROI 低风险重构债项；本轮不做结构性改动。下次扫描 2026-12-08。
+
 ## 2026-11-24 扫描（342 模块 / 67,894 行 / 0 环 / 0 方向违规）
 
 | 模块 | 行数（抽取前） | 可抽出的职责 | 状态 |
@@ -23,6 +30,69 @@
 | `src/domain/credentials/slot.ts` | 598 | 平台差异分支可独立 | 待办 |
 
 **为什么记下来而不是一次全抽**：这几处分别属于 ACP、凭证、宿主调度三条高风险链路；一次性大改会让回归范围失控。按上表逐个推进，每次只动一个概念。
+
+## 2026-12-01 模型清单漂移：agy 1.5.21（留待人工确认，未改动）
+
+`npm run lineup:check` 在 agy 1.5.21 上报告 **`DEFAULT_FALLBACK_MODELS` 与 `agy models` 漂移**（v0.6.120 只跟了 3.8 Flash 的退役）：
+
+- 仍提供、但 1.5.21 不再列出：`gemini-4-argon-{low,medium,high}`、`gemini-3.8-flash-*`、`gemini-3.7-flash-*`、`gemini-3.6-flash-*`、`gemini-3.1-pro-*`、`claude-opus-5-5-*`、`claude-sonnet-5-5-*`
+- 1.5.21 新列出、清单未提供：`gemini-4-hydrogen-xhigh`、`gemini-pro-orchestrator-neon`、`gemini-pro-orchestrator-argon`
+
+**为什么没有照单全收**——证据指向"可见范围变化"而非"全局退役"：
+
+1. agy 1.5.21 于 2026-12-01 16:21 才安装，**没有内嵌版本说明**；其历史说明里模型是否出现**一直取决于登录身份与账号类型**（"Claude 只在项目可用时出现"、"Argon 在 `GEMINI_API_KEY` 下不显示"）。
+2. 同一台机器上，运行中的宿主用 **1.5.20** 发现的清单**仍含 Claude 两个模型**。
+3. 1.5.20 → 1.5.21 之间 **Claude、Argon、全部 3.x Flash、3.1 Pro 同时消失**，四大家族一次性下线却不见于任何发布说明。
+
+若把这份清单当成真相写进兜底数组，会**删掉用户仍能使用的模型**，属于高风险；按规则留待人工确认。影响面有限：该数组只在**未登录 / 离线**、发现无法运行时才被读取。
+
+**如何确认（给维护者）**：在另一台已登录其它账号的机器上跑 `agy models | cut -f1 | sort`，与本机结果对比——
+- 两边一致且都不含 Claude/Argon ⇒ 是全局退役，按本节的差异清单更新 `src/common/model-lineup.ts`，并补一条 `lineup:check` 的同步断言；
+- 另一台机器仍列出 Claude/Argon ⇒ 是账号可见范围，**不要**改清单；把 `lineup:check` 改成只在 CI 的固定夹具上比对，避免被本机账号状态误导。
+
+## 2026-12-02 五日体检（origin/main @ 0.6.125）
+
+**结论：无高 ROI、低风险的重构债项。本轮只记录，不为重构发版。** 唯一落地的改动是一处文档漂移（见末尾）。
+
+### 规模与结构
+
+| 指标 | 11-28 | 12-02 | 说明 |
+| --- | --- | --- | --- |
+| 模块 | 402 | **425** | +23 |
+| 源码行 | 77,889 | **84,177** | +8% |
+| 测试行 | 57,778 | **65,491** | +13%，快于源码 |
+| 贴线文件（≥580 行） | 18 | **19** | 增速放缓，但 `run-attempt.ts`、`admin.ts` 仍停在 599 |
+| 依赖环 / 方向违规 | 0 / 0 | **0 / 0** | — |
+
+新增两条分层规则（`domain` 只能引用 `common/*`；`runtime` 只能引用 `common/*` 与 `domain/*`）。**已用三种违规探针验证规则确实生效**（domain→host、runtime→host、domain→features 均被拒）。注意：`node:` 内建模块不在依赖图里，所以"domain 引用 `node:os`"不会被这条规则拦——那是打包关注点，不是分层。
+
+### 覆盖率
+
+| 指标 | 11-28 | 12-02 | 阈值 |
+| --- | --- | --- | --- |
+| 行 | 90.90 | **90.97** | 85 |
+| 分支 | 81.52 | **81.43** | 80 |
+| 函数 | 82.71 | **82.95** | 80 |
+
+期间新增 6,300 行源码而覆盖率持平——新代码带着测试进来。**最薄弱的模块几乎全是客户端**（`useAccounts` 39%、`useAuthFlow` 52%、`mermaid-loader` 26%、`markdown` 58%、`btw-command` 32%）：React 组件与渲染器需要真实 DOM，jsdom 覆盖有限，是结构性原因而非新债。宿主侧上轮已补（`process-table.ts` 25% → 82%）。
+
+**跑法提醒（再次）**：覆盖率必须 `build` 之后跑，否则 5 个客户端套件与 `bridge.mjs` 测试因 `dist/` 缺失而假失败。
+
+### 性能与内存
+
+- 同步 IO 分布与 11-28 一致，无新热点（`ecosystem/inventory`、`media-transcode`、`brain-poll` 仍居前，均为启动 / 后台路径）。
+- 逐个核对了全部模块级 `Map` / `Set`：**全部有界**。本轮专门确认了 `probeCache`（上限 512）、`gitRootCache`（有上限）、`context-window.windows`（按模型名累积，数量有限）。
+
+### 一致性：发现并修正 1 处文档漂移
+
+`respectExternalSignIn` 的默认值在 v0.6.124 从 `false` 翻为 `true`，但 `docs/CONFIGURATION.md` 仍写 `false`——用户照文档会得出**相反**的行为预期。**版本说明里也没有提到这次默认值变更。**
+
+已修正文档，并新增 `test/common/config-docs-consistency.test.ts`：把 `CONFIGURATION.md` 里每个带环境变量的默认值与 `defaultConfig()` 比对，防止再漂移。比对器理解两种合法写法（平台相关默认值 `` `true` on Windows, `false` elsewhere ``；字符串用单引号），只对真实漂移报错。
+
+### 下一步（供参考，不急）
+
+- `run-attempt.ts` 与 `admin.ts` 停在 599：下次动它们时先抽一块，别删注释。
+- 客户端覆盖率：若要提升，需要 Playwright 级的真实浏览器测试，投入较大，建议只在改到对应组件时补。
 
 ## 2026-11-30 覆盖率基线（origin/main @ 0.6.119）
 
@@ -74,7 +144,7 @@
 | `src/host/recording.ts` | 599 → **495** | 镜像调用 ID 的编解码早已在 `recording-helpers.ts`（本条原记录过时）；真正贴着上限的是类代码——`RunRegistry`（跨运行的登记 / 固定 / 淘汰）已整体移入 `run-registry.ts`，与 `RunRecording`（单次运行的事件日志）分为两个职责。引用方直接从新模块导入（25 个文件），不再导出，避免成环 |
 | `src/host/services.ts` | 599 | 组合根只留装配；`isXxxAvailable` 一类的探测函数集中到 `host/service-probes.ts` |
 | `src/features/background/watcher.ts` | 599 | 定时器调度与唤醒判定分离（与 #225 的 schedule release 相邻，等其稳定后再动） |
-| `src/client/sections/AccountsPanel.ts` | 599 | 配额条渲染分离 |
+| ~~`src/client/sections/AccountsPanel.ts`~~ | 599 → **449** | 按钮/子模型/行内编辑器已抽入 `AccountCardParts.ts` |
 
 ## 2026-11-25 测试树与样式表
 

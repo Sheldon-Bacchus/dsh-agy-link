@@ -6,7 +6,10 @@
 import {
   Err,
   ELIGIBILITY_ERROR_HINT,
+  extractAgyFailureBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
+  isTransientBurstRateLimit,
+  isTransientUpstreamBanner,
   looksLikeAiCreditsLow,
   looksLikeContextWindowExceeded,
   looksLikeEligibilityFailure,
@@ -53,6 +56,7 @@ export interface FailureContext {
   rawErrText: string
   isRateLimit: boolean
   silentTimeout: boolean
+  failureBanner?: string
 }
 
 function detailText(c: FailureContext, fallback = ''): string {
@@ -75,7 +79,8 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
   if (c.isRateLimit) {
     const bestMsg = detailText(c, 'Rate limit or quota reached')
     const aiCreditsLow = looksLikeAiCreditsLow(c.rawErrText) || looksLikeAiCreditsLow(bestMsg)
-    const hard = looksLikeHardRateLimit(c.rawErrText) || aiCreditsLow
+    const transientBurst = !aiCreditsLow && isTransientBurstRateLimit(c.rawErrText)
+    const hard = !transientBurst && (looksLikeHardRateLimit(c.rawErrText) || aiCreditsLow)
     return {
       kind: 'error',
       code: hard ? Err.RATE_LIMIT : Err.OVERLOADED,
@@ -131,19 +136,24 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
 }
 
 function classifyExitOrFallback(c: FailureContext): AttemptFailure {
+  const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
   if (c.outcome.code !== 0) {
     // `detailText` only looks at the parsed result / stderr. The ACP path's own
     // exception (e.g. "ACP prompt returned an empty turn: ...") lives in
     // rawErrText, and dropping it turned every such failure into the useless
     // "agy exited with code 1". Fall back to it when nothing else is present.
     const detail = detailText(c, brief(c.rawErrText))
-    return c.transportFailure
-      ? {
-          kind: 'error',
-          code: Err.NETWORK,
-          message: 'agy hit a network error while talking to Google — the automatic retry usually succeeds. ' + (detail !== '' ? detail : brief(c.rawErrText)),
-        }
-      : { kind: 'error', code: Err.PROCESS_EXIT, message: 'agy exited with code ' + c.outcome.code + (detail !== '' ? ': ' + detail : '') }
+    if (c.transportFailure) {
+      return {
+        kind: 'error',
+        code: Err.NETWORK,
+        message: 'agy hit a network error while talking to Google — the automatic retry usually succeeds. ' + (detail !== '' ? detail : brief(c.rawErrText)),
+      }
+    }
+    if (banner !== undefined && !isTransientUpstreamBanner(banner)) {
+      return { kind: 'error', code: Err.AGY_ERROR, message: brief(banner) }
+    }
+    return { kind: 'error', code: Err.PROCESS_EXIT, message: 'agy exited with code ' + c.outcome.code + (detail !== '' ? ': ' + detail : '') }
   }
   if (c.transportFailure) {
     return {
@@ -154,6 +164,11 @@ function classifyExitOrFallback(c: FailureContext): AttemptFailure {
   }
   if (c.parser.stats.lastResultError) {
     return { kind: 'error', code: Err.AGY_ERROR, message: 'agy reported an error: ' + c.parser.stats.lastResultError }
+  }
+  if (banner !== undefined) {
+    return isTransientUpstreamBanner(banner)
+      ? { kind: 'error', code: Err.PROCESS_EXIT, message: 'agy ended with upstream error banner: ' + brief(banner) }
+      : { kind: 'error', code: Err.AGY_ERROR, message: brief(banner) }
   }
   return { kind: 'error', code: Err.INVALID_OUTPUT, message: 'agy produced no result event (' + c.parser.stats.garbage + ' unparseable lines)' }
 }

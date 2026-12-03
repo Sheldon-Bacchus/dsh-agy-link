@@ -14,6 +14,7 @@ import { ModelCatalog } from './models.ts'
 import { RunRegistry } from './run-registry.ts'
 import { resolveAgyBin, probeProcess, isolatedHomeEnv, parseVersion } from './runner.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import { setRuntimeAgyVersion } from './oauth.ts'
 import { SessionStore } from './sessions.ts'
 import { AccountPoolManager } from './pool.ts'
 import { AccountQuotaRefresher } from '../features/quota/freshness.ts'
@@ -39,10 +40,12 @@ import { createCachedConfigResolver } from './config-cache.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
 import {
   Semaphore,
+  collectSessionCwds,
   createBtwServiceForHost,
   createForcedPlanGuard,
   findSessionLogFile,
   readSessionImage,
+  requestDshApproval,
   resolveSessionGoal,
   resolveSessionPendingModel,
   resolveSessionPlanMode,
@@ -107,7 +110,15 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     const b = bin()
     if (!b) return Promise.resolve(null)
     versionProbe ??= probeProcess(b, ['--version'], 10_000, undefined, undefined, getConfig().suppressAgyAutoUpdate)
-      .then((v) => (versionCache = parseVersion(v.stdout)))
+      .then((v) => {
+        const parsed = parseVersion(v.stdout)
+        versionCache = parsed
+        if (parsed) {
+          status.version = parsed
+          setRuntimeAgyVersion(parsed)
+        }
+        return parsed
+      })
       .finally(() => { versionProbe = null })
     return versionProbe
   }
@@ -122,10 +133,6 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     pool,
     () => getConfig().proxyUrl || detectSystemProxy() || '',
     version,
-    // On Windows the CLI reads Credential Manager, so a token refreshed for the
-    // safety window has to land in the slot too — QuotaService already holds
-    // credentialSlotMutex for this read. Other platforms have no slot: agy reads
-    // the token document itself, which the refresh just rewrote.
     {
       ...buildCliQuotaDeps({
         bin: () => bin(),
@@ -138,10 +145,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       respectExternalSignIn: () => getConfig().respectExternalSignIn,
     },
   )
-  // Keep the account actually in use fresh. `recordSuccess`/a switch fires
-  // `onAccountUsed`; we refresh just that account (throttled) instead of waiting
-  // for the next full sweep, so the panel reflects real consumption within
-  // minutes. Fire-and-forget: a quota probe must never delay or fail a turn.
+  // Refresh the active account after a settled turn (throttled, fire-and-forget).
   const quotaRefresher = new AccountQuotaRefresher(
     async (accountId) => { const acc = pool.getAccount(accountId); if (acc !== undefined) await quota.refreshAccountQuota(acc, false) },
     undefined, undefined, { isBusy: () => adapter !== undefined && adapter.activeRunCount() > 0 },
@@ -162,11 +166,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   }
 
   const effortStore = createEffortUnsupportedStore({ stateDir, notifyPicker, log })
+  let adapterRef: AgyAdapter | null = null
+  let catalogRef: ModelCatalog | null = null
+  const rememberEffortGuarded = (model: string): void => {
+    if (catalogRef && catalogRef.advertisedEfforts(model).length > 0) return
+    effortStore.remember(model)
+  }
 
-  // Constructed after `effortStore` so the probe can honour (and extend) the
-  // learned `--effort` refusal list: agy rejects the whole invocation when the
-  // flag is not valid for a model, and a warmup that never learns will fail for
-  // that family forever (observed on claude-sonnet-5-5, 2026-11-23).
   const warmup = new WarmupService(
     pool,
     quota,
@@ -178,9 +184,11 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     {
       bin: () => bin(),
       effortUnsupported: () => effortStore.read(),
-      onEffortUnsupported: (model) => effortStore.remember(model),
+      onEffortUnsupported: rememberEffortGuarded,
+      isBusy: () => (adapterRef?.activeRunCount() ?? 0) > 0,
     },
   )
+  pool.onQuotaUpdated = (acc) => { warmup.observeAccountQuotas(acc) }
 
   const sessionWorkspace = (sessionId: string): string | undefined => {
     const sessions = ctx.get('sessions') as { get(id: unknown): { header?: { cwd?: string } } | undefined } | undefined
@@ -325,7 +333,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       if (bridgeState.bridge !== null && acc.dir) {
         const cfg = getConfig()
         if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
-          registerBridgeMcpConfig(bridgeState, agyMcpConfigPath('', isolatedHomeEnv(acc.dir)))
+          registerBridgeMcpConfig(bridgeState, agyMcpConfigPath('', isolatedHomeEnv(acc.dir)), cfg.mcpSchemaDoctor)
         }
       }
     },
@@ -357,17 +365,24 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       restoringSlot = false
     }
   }
+  const isSessionArchived = (sessionId: string): boolean => {
+    try {
+      const reg = safeCtxGet<{ archivedSessionIds?: Iterable<string> | { has?: (id: string) => boolean } }>(ctx, 'workspaceRegistry')
+      const archived = reg?.archivedSessionIds
+      if (!archived) return false
+      if (typeof (archived as { has?: (id: string) => boolean }).has === 'function') {
+        return (archived as { has: (id: string) => boolean }).has(sessionId)
+      }
+      for (const id of archived as Iterable<string>) if (id === sessionId) return true
+    } catch { /* ignore optional workspaceRegistry errors */ }
+    return false
+  }
   const acpPool = new AcpSessionPool({
     bin,
     cfg: getConfig,
     log,
-    // A drained process that ran out of budget is killed mid-flight; say so in
-    // the conversation instead of letting the background task vanish silently.
+    isArchived: isSessionArchived,
     onDrainExpired: (info) => {
-      // Only the deadline branch speaks: a drain that ends on its own is the
-      // normal path, and warning about it would be a false alarm. The target's
-      // sessionKey is the DSH session (info.sessions holds agy's UUIDs, which
-      // the transcript service cannot resolve).
       for (const target of info.targets) {
         appendAcpNotice(target.sessionKey, {
           kind: 'acp-drain-aborted',
@@ -375,15 +390,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         })
       }
     },
-    // Gate 3: once the last process of the OLD account is gone, nothing else can
-    // legitimately own the machine-wide slot — put the primary back so the next
-    // interactive turn authenticates as the user's own account.
-    onDrainClosed: () => {
-      void restorePrimarySlot('drain-closed')
-    },
-    onIdle: () => {
-      void restorePrimarySlot('idle')
-    },
+    onDrainClosed: () => { void restorePrimarySlot('drain-closed') },
+    onIdle: () => { void restorePrimarySlot('idle') },
   })
   let adapter!: AgyAdapter
   const forcedPlan = createForcedPlanGuard()
@@ -392,22 +400,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     log,
     getActiveRun: (sessionId) => adapter.getActiveRun(sessionId),
     retainAcpSession: (sid, sessionKey) => acpPool.retainSession(sid, sessionKey),
-    isArchived: (sessionId) => {
-      try {
-        const reg = safeCtxGet<{ archivedSessionIds?: Iterable<string> | { has?: (id: string) => boolean } }>(ctx, 'workspaceRegistry')
-        const archived = reg?.archivedSessionIds
-        if (!archived) return false
-        if (typeof (archived as { has?: (id: string) => boolean }).has === 'function') {
-          return (archived as { has: (id: string) => boolean }).has(sessionId)
-        }
-        for (const id of archived as Iterable<string>) {
-          if (id === sessionId) return true
-        }
-      } catch {
-        // ignore optional workspaceRegistry errors
-      }
-      return false
-    },
+    hasActiveAcpWork: (sessionId) => acpPool.hasActiveWorkForSession(sessionId),
+    isArchived: isSessionArchived,
     resolveAgent: async (sessionId) => {
       try {
         const agents = safeCtxGet<{ get?: (id: unknown) => unknown }>(ctx, 'agents')
@@ -441,7 +435,22 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
 
   adapter = new AgyAdapter({
-    enterBridgeStep: options => bridgeState.bridge ? enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridgeState.bridge.port)) : undefined,
+    enterBridgeStep: options => {
+      const bridge = bridgeState.bridge
+      if (!bridge) return undefined
+      // A new model step changes the admitted tool set; wake the bridge's
+      // list_changed loop before agy asks for tools (issue #257).
+      bridge.noteToolsChanged()
+      const lease = enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port))
+      if (!lease) return undefined
+      const close = lease.close
+      return {
+        ...lease,
+        close: () => {
+          try { close() } finally { bridge.noteToolsChanged() }
+        },
+      }
+    },
     getConfig,
     catalog,
     store,
@@ -462,7 +471,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       await catalog.warmAccounts(pool.getAccounts()).catch(() => undefined)
     },
     effortUnsupported: () => effortStore.read(),
-    onEffortUnsupported: (model) => effortStore.remember(model),
+    onEffortUnsupported: rememberEffortGuarded,
     sessionCwd: (sessionId) => sessionWorkspace(sessionId),
     sessionGoal: (sessionId) => resolveSessionGoal(ctx, sessionId),
     sessionPlanMode: (sessionId) => resolveSessionPlanMode(ctx, sessionId),
@@ -472,8 +481,14 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onRun: (info) => { lastRun = info },
     onParser: (p) => { lastParser = p },
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
-    runAcp: (attemptDeps, attemptInput, slot) => runAcpAttempt(acpPool, attemptDeps, attemptInput, slot),
+    runAcp: (attemptDeps, attemptInput, slot) =>
+      runAcpAttempt(acpPool, {
+        ...attemptDeps,
+        onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId),
+        requestApproval: (req) => requestDshApproval(ctx, req),
+      }, attemptInput, slot),
     agyVersion: version,
+    resolveAgyVersion: resolveVersion,
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
@@ -489,6 +504,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       return ok
     },
   })
+  adapterRef = adapter
+  catalogRef = catalog
 
   const translationWorkers = new TranslationWorkerPool({
     cfg: getConfig,
@@ -496,12 +513,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     pool,
     log,
     isEffortUnsupported: (model) => effortStore.read().includes(model),
-    rememberEffortUnsupported: (model) => {
-      if (catalog.advertisedEfforts(model).length === 0) {
-        effortStore.remember(model)
-        notifyPicker()
-      }
-    },
+    rememberEffortUnsupported: rememberEffortGuarded,
   })
 
   const quotaHooks = createPoolQuotaHooks(pool)
@@ -538,26 +550,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir())
   }
 
-  const activeCwds = (): string[] => {
-    const list: string[] = []
-    try {
-      // DSH's session store exposes `list()`; `values()` never existed on it, so
-      // asserting it here produced an always-empty whitelist and every open/media
-      // request for a session workspace was refused (issue #139). Keep `values()`
-      // as a fallback for hosts that only publish that shape.
-      const svc = sessionsSvc() as unknown as
-        | { list?: () => Iterable<SessionLike>; values?: () => Iterable<SessionLike> }
-        | undefined
-      const source = typeof svc?.list === 'function' ? svc.list() : typeof svc?.values === 'function' ? svc.values() : []
-      for (const s of source) {
-        const cwd = s?.header?.cwd
-        if (cwd && !list.includes(cwd)) list.push(cwd)
-      }
-    } catch {
-      // ignore
-    }
-    return list
-  }
+  const activeCwds = (): string[] => collectSessionCwds(sessionsSvc())
 
   const imageService = new ImageService({
     cfg: getConfig,
@@ -572,18 +565,15 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   const btw = createBtwServiceForHost({
-    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version,
-    effortUnsupported: () => effortStore.read(),
-    onEffortUnsupported: (model) => effortStore.remember(model),
-    sessions: sessionsSvc,
-    activeRun: (id) => adapter.activeRun(id),
+    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version, resolveAgyVersion: resolveVersion,
+    effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
+    sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id),
   })
-
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, quota, quotaRefresher, warmup, semaphore,
-    catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride, armForcedPlan: forcedPlan.arm,
-    readEffortUnsupported: effortStore.read,
-    rememberEffortUnsupported: effortStore.remember,
+    catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride,
+    armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear, readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
+    readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto,
     get lastRun() { return lastRun },
     get lastParser() { return lastParser },

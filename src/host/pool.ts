@@ -78,6 +78,8 @@ export class AccountPoolManager {
   onAccountSwitch?: (accountId: string, family?: ModelFamily) => void
   /** Callback fired whenever an account is deleted from the pool. */
   onAccountRemoved?: (accountId: string) => void
+  /** Callback fired after an account's quota snapshot is persisted. */
+  onQuotaUpdated?: (account: ManagedAccount) => void
 
   setCatalog(catalog: {
     get(accountId?: string): { models?: readonly { id: string }[]; source?: string }
@@ -92,7 +94,7 @@ export class AccountPoolManager {
     const loaded = this.store.load()
     this.data = loaded.data
     this.recoveredFromLastGood = loaded.recoveredFromLastGood
-    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxy)
+    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxy, { firstRun: loaded.firstRun })
     this.data = this.store.normalizeLegacyPrimary(this.data)
     this.store.snapshot(this.data)
     for (const acc of this.data.accounts) this.store.markKnown(acc.id)
@@ -216,6 +218,13 @@ export class AccountPoolManager {
     return ok
   }
 
+  /** Explicit sign-in after a deliberate delete: the only way the primary row comes back. */
+  ensurePrimaryAccount(proxyUrl?: string, alias?: string): ManagedAccount {
+    // A freshly created slot carries the system proxy, as the first-install
+    // seed does; an existing row keeps whatever it already had.
+    return this.admin.ensurePrimaryAccount(proxyUrl || detectSystemProxy(), alias)
+  }
+
   setAccountProxy(id: string, proxyUrl?: string): boolean {
     return this.admin.setAccountProxy(id, proxyUrl)
   }
@@ -316,8 +325,8 @@ export class AccountPoolManager {
     return ok
   }
 
-  setMode(mode: 'sequential' | 'round-robin'): void {
-    this.admin.setMode(mode)
+  setMode(_mode: 'sequential' = 'sequential'): void {
+    this.admin.setMode('sequential')
   }
 
   /** Determine whether a managed account has confirmed access to Gemini 4 Argon. */
@@ -389,12 +398,11 @@ export class AccountPoolManager {
     acc.quotas = { ...acc.quotas, ...quotas }
     if (email) acc.email = email
 
-    // Heal a stored tier contradicted by fresh evidence (e.g. unverified Ultra
-    // or Free with a 5h window); ACP-verified Ultra survives via planTierSource.
+    // Heal a stored tier contradicted by fresh evidence while preserving ACP-verified tier source.
     const healed = resolveAccountPlanTier(acc)
     if (healed !== undefined && acc.planTier !== healed) {
       acc.planTier = healed
-      delete acc.planTierSource
+      if (acc.planTierSource !== 'acp') delete acc.planTierSource
     }
 
     // Reconcile superseded cooldowns and proactively advance exhausted families
@@ -414,6 +422,7 @@ export class AccountPoolManager {
     }
 
     this.persist()
+    this.onQuotaUpdated?.(acc)
   }
 
   /**
@@ -544,11 +553,6 @@ export class AccountPoolManager {
         (quotaModel === undefined || quotaModel === '' || isModelQuotaClear(acc, family, quotaModel, now)),
     )
     if (candidates.length === 0) return null
-    if (this.data.mode === 'round-robin' && candidates.length > 1) {
-      const picked = candidates.slice().sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0))[0] ?? null
-      if (picked) this.commitSelectedAccount(picked, family, this.data.activeAccountIds?.[family])
-      return picked
-    }
     const activeId = resolveFamilyPinnedId(this.data.accounts, this.data.activeAccountIds, family)
     const activeCandidate = findPinnedCandidate(candidates, this.data.activeAccountIds, family)
     if (activeCandidate) {

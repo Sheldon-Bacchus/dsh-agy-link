@@ -17,7 +17,8 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
+import type { BridgeStep } from './bridge-steps.ts'
+import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -26,7 +27,8 @@ import { readJsonBody } from './read-json-body.ts'
 import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
-import { pruneBridgeEntries } from './mcp-registry-prune.ts'
+import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
+import { handleToolChangeRoute, ToolChangeHub } from './tool-change-hub.ts'
 /**
  * Every agy MCP registry file this plugin writes to: the global registry (plus
  * each pool account's isolated home, which needs its own copy) and/or the
@@ -47,8 +49,10 @@ import {
   invalidateToolStateCaches,
   makeRegistryRestore,
   sanitizeShimPath,
+  syncStandaloneSchemaDoctor,
   writePrivateMcpFile,
 } from './mcp-registry.ts'
+import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { homedir } from 'node:os'
 
 const MCP_SERVER_KEY = BRIDGE_SERVER_KEY
@@ -68,28 +72,7 @@ export interface ToolsServiceLike {
    * (0.2.1 -> 0.2.2 did: the missing `calls` array made every bridged call die
    * inside `executeToolBatch` with `ToolBatchExecutionError`.)
    */
-  execute(input: {
-    /** DSH 0.2.2+ batch shape; `arguments` is the raw model JSON text. */
-    calls: Array<{ type: 'tool-call'; id: string; name: string; arguments: string }>
-    /** DSH 0.2.1 single-call shape; ignored by 0.2.2+. */
-    callId?: string
-    name?: string
-    arguments?: unknown
-    toolSet?: StepToolSet
-    agent?: unknown
-    /**
-     * DSH 0.2.1 PTC nested-dispatch token (#66). 0.2.2 gates PTC on the
-     * execution source instead, so native calls never set it; a PTC scope keeps
-     * it so a 0.2.1 host still treats the bridged call as a nested dispatch.
-     */
-    parent?: symbol
-    /**
-     * Caller-owned cancellation, required by DSH's `ToolExecutionInput`. Tools
-     * read `exec.signal` before/while they settle, so a call without one throws
-     * `Cannot read properties of undefined (reading 'aborted')`.
-     */
-    signal: AbortSignal
-  }): Promise<unknown>
+  execute(input: BridgeExecutePayload): Promise<unknown>
 }
 
 export interface McpBridge {
@@ -100,6 +83,15 @@ export interface McpBridge {
   /** Base URL of the loopback endpoint. */
   url: string
   port: number
+  /**
+   * Announce that the tool set this bridge can expose may have changed
+   * (issue #257). Waiting `bridge.mjs` loops wake up and forward MCP
+   * `notifications/tools/list_changed` to agy, which otherwise keeps the
+   * snapshot it saw when the MCP server was connected.
+   */
+  noteToolsChanged(): void
+  /** Current change counter (tests/diagnostics). */
+  toolsEpoch(): number
   close(): Promise<void>
 }
 
@@ -188,14 +180,18 @@ export function startMcpBridge(opts: {
     return agent
   }
   const token = randomBytes(24).toString('hex')
+  const toolChanges = new ToolChangeHub()
+  const noteToolsChanged = (): void => toolChanges.noteChanged()
   const server: Server = createServer((req, res) => {
     void (async () => {
-      const url = (req.url ?? '').split('?')[0]
+      const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const url = parsedUrl.pathname
       const auth = String(req.headers['authorization'] ?? '')
       if (!bearerMatches(auth, 'Bearer ' + token)) {
         sendJson(res, 401, { error: 'unauthorized' })
         return
       }
+      if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const step = opts.resolveStep?.(String(req.headers['x-dsh-route'] ?? ''))
       const noStep = !!opts.resolveStep && !step
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
@@ -214,7 +210,10 @@ export function startMcpBridge(opts: {
             inputSchema: { type: 'object', ...tool.parameters },
           }))
         const tools = prepareMcpTools(rawTools, undefined, opts.alwaysLoadMaxBytes?.() ?? 0)
-        sendJson(res, 200, { tools })
+        // An empty list with no step binding is a capability state, not "every
+        // tool was filtered": say so, so a client can tell the two apart
+        // (issue #257). MCP clients ignore unknown fields.
+        sendJson(res, 200, { tools, ...(noStep ? { reason: 'no-step-binding' } : {}) })
         return;
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
@@ -299,26 +298,10 @@ export function startMcpBridge(opts: {
             cid: string,
           ): Promise<{ settled?: unknown; err?: unknown }> => {
             try {
-              const invoke = () => svc.execute({
-                calls: [{
-                  type: 'tool-call',
-                  id: cid,
-                  name: targetName,
-                  // The batch API expects the raw model JSON text; it parses it and
-                  // keeps malformed input for tool-owned diagnostics.
-                  arguments: JSON.stringify(targetArgs ?? {}),
-                }],
-                signal: execSignal,
-                ...(step && { toolSet: {
-                  view: (scope?: unknown) => new Map([...step.toolSet.view(scope)].filter(([name]) => allows(name))),
-                } }),
-                ...(agent === undefined ? {} : { agent }),
-                // DSH 0.2.1 compatibility (ignored by 0.2.2+).
-                callId: cid,
-                name: targetName,
-                arguments: targetArgs ?? {},
-                ...(isPtc ? { parent: Symbol(cid) } : {}),
-              })
+              const invoke = () => svc.execute(bridgeExecutePayload({
+                callId: cid, name: targetName, args: targetArgs, signal: execSignal,
+                step, agent, isPtc, allows,
+              }))
               const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
               if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
                 throw new Error('The host returned no tool batch for this step')
@@ -408,29 +391,16 @@ export function startMcpBridge(opts: {
         token,
         url: 'http://127.0.0.1:' + port,
         port,
-        close: () => new Promise<void>((done) => server.close(() => done())),
+        noteToolsChanged,
+        toolsEpoch: () => toolChanges.current(),
+        close: () => new Promise<void>((done) => {
+          toolChanges.releaseAll()
+          server.close(() => done())
+        }),
       })
     })
   })
 }
-
-/** `agy` home the CLI reads its configs from (mirrors the runner's isolated-home rule). */
-
-/**
- * Absolute path of the MCP server registry `agy` 1.4+ actually loads.
- * `override` wins so callers can target a specific file.
- * Correctly distinguishes between a home dir (`/path/to/home`) and a
- * direct .gemini dir (`/path/to/home/.gemini`).
- */
-
-/** Registry key for one bridge instance: unique per port so two DSH hosts sharing a global file never clobber each other. */
-
-/**
- * Merge our server entry into the MCP registry file at `file` (`agy` 1.4+
- * reads the global one; a workspace `.mcp.json` is ignored, see issue #55).
- * Returns a restore function that puts the previous content back (or deletes
- * the file we created). Never throws.
- */
 
 /**
  * The `mcpServers` entry that points Antigravity at our stdio bridge.
@@ -462,34 +432,52 @@ export function mcpServerEntry(
 export interface BridgeRegistryState {
   bridge: McpBridge | null
   restores: Array<() => void>
+  doctorRestores?: Array<() => void>
   /** Optional host logger (schema-doctor wrap decisions are worth a line). */
   log?: (message: string) => void
 }
 
 /** Absolute path of the schema-doctor shim that ships next to the bridge. */
-export { sanitizeShimPath }
+export { sanitizeShimPath, syncStandaloneSchemaDoctor }
 
-const registeredFilesByBridge = new WeakMap<McpBridge, Set<string>>()
+const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
 
 /**
  * Idempotently register the MCP bridge into `file` and record its restore
- * hook on `state.restores` at most once per `(state.bridge, file)` pair.
+ * hook on `state.restores` at most once per `(state.bridge, file, schemaDoctor)`.
  */
-export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string): void {
+export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string, schemaDoctor = true): void {
   const bridge = state.bridge
   if (bridge === null) return
   let files = registeredFilesByBridge.get(bridge)
   if (files === undefined) {
-    files = new Set<string>()
+    files = new Map<string, boolean>()
     registeredFilesByBridge.set(bridge, files)
   }
-  if (files.has(file)) return
-  files.add(file)
-  state.restores.push(writeMcpConfig(file, bridge, state.log))
+  if (files.get(file) === schemaDoctor) return
+  files.set(file, schemaDoctor)
+  state.restores.push(writeMcpConfig(file, bridge, state.log, schemaDoctor))
+  // Registering a registry target changes what agy can see on its next spawn.
+  bridge.noteToolsChanged()
+}
+
+/** Prune dead bridge entries across `targets` without throwing on unreadable files. */
+export function pruneBridgeRegistryTargets(targets: readonly string[], log: (message: string) => void): void {
+  for (const file of targets) {
+    try {
+      pruneDeadBridgeEntries(file, log)
+    } catch (err) {
+      log('mcp: could not prune ' + file + ': ' + String(err))
+    }
+  }
 }
 
 /** Restore every registered MCP config file and close the active bridge. */
 export async function teardownBridgeState(state: BridgeRegistryState): Promise<void> {
+  if (state.doctorRestores) {
+    for (const undo of state.doctorRestores) undo()
+    state.doctorRestores = []
+  }
   for (const undo of state.restores) undo()
   const bridge = state.bridge
   state.bridge = null
@@ -523,7 +511,7 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
  * @returns how many entries were dropped (0 when nothing changed).
  */
 
-export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void): () => void {
+export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): () => void {
   const key = mcpServerKey(bridge.port)
   let previous: string | null = null
   try {
@@ -547,12 +535,14 @@ export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: 
   // Google verbatim by `agy`: ONE array without `items` fails every turn with
   // `400 INVALID_ARGUMENT … items: missing field`, so they are routed through
   // the schema doctor that ships next to the bridge (see mcp-registry.ts).
-  const wrappedNames = applySchemaDoctor(servers, {
-    shimScript: sanitizeShimPath(bridge.bridgeScript),
-    nodeBin: process.execPath,
-    isElectron: process.versions.electron !== undefined,
-    ...(log === undefined ? {} : { log }),
-  })
+  const wrappedNames = schemaDoctor
+    ? applySchemaDoctor(servers, {
+        shimScript: sanitizeShimPath(bridge.bridgeScript),
+        nodeBin: process.execPath,
+        isElectron: process.versions.electron !== undefined,
+        ...(log === undefined ? {} : { log }),
+      })
+    : (unwrapForeignServers(servers), [])
   root.mcpServers = servers
   let writtenBytes = ''
   try {

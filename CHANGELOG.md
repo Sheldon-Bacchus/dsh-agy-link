@@ -1,5 +1,132 @@
 # Changelog
 
+## 0.6.129 (2026-12-03)
+
+### English
+
+- **Fix(client): the settings sidebar no longer paints the host's default gear next to the Antigravity logo (issue #266).** The nav icon is a `::before` logo injected on the section row while the host's own gear is hidden by stylesheet rules. Those rules were child combinators — `> svg` and `> [class*="icon"] > svg` — so they matched only the two DOM shapes the plugin had seen. Current DSH builds wrap the gear in a container whose class carries no `icon` token, one level deeper, and the gear survived: the row painted both glyphs side by side. The hide rule is now a descendant match (`[data-dsh-agy-nav-icon] svg`), which is safe because the row's label is text and the logo is a background image on `::before` — nothing inline-SVG in that row is meant to stay painted. Only the glyph is hidden, never the row or its label, so a future host that puts an unrelated icon there degrades to a cosmetic gap instead of an invisible menu entry. A new suite asserts this through jsdom's real stylesheet cascade at all three wrapper depths; asserting on the emitted CSS text would have passed the broken selectors.
+
+### 中文
+
+- **修复(客户端)：设置侧栏不再在 Antigravity 图标旁同时画出宿主默认齿轮（issue #266）。** 导航图标是注入到 section 行上的 `::before` logo，宿主自带的齿轮由样式表规则隐藏。那两条规则是子代选择器——`> svg` 与 `> [class*="icon"] > svg`——只覆盖插件见过的两种 DOM 形状。当前 DSH 构建把齿轮包在一个类名不含 `icon` 的容器里（深了一层），齿轮因此幸存，该行同时画出两个图标。现在隐藏规则改为后代匹配（`[data-dsh-agy-nav-icon] svg`）：这是安全的，因为该行的标题是文本、我们的 logo 是 `::before` 上的背景图，行内没有任何应当继续绘制的内联 SVG。只隐藏图形，绝不隐藏整行或标题，因此未来宿主若在此处放入无关图标，最坏也只是留出一点空隙，而不会让菜单项变成隐形。新增测试套件通过 jsdom 真实层叠在三种包裹深度上断言；若只断言 CSS 文本，坏选择器同样会通过。
+
+## 0.6.128 (2026-12-03)
+
+### English
+
+- **Fix(media): a four-slash `file:////C:/…` URL now resolves on Windows too.** `fileURLToPath()` rejects that legacy form on Windows, and the manual fallback kept the path as `//C:/…`; `existsSync()` then failed, so a media reference in that shape returned nothing. The drive letter is the root, so the fallback now strips leading slashes before a drive letter while leaving UNC (`//server/share`) untouched. Found by the 2026-12-03 review: the existing suite already asserted "every platform", but CI only runs Linux, so the Windows branch had never executed.
+
+### 中文
+
+- **修复(媒体)：四斜杠 `file:////C:/…` 在 Windows 上也能解析。** `fileURLToPath()` 在 Windows 会拒绝这种遗留形式，手动兜底又把路径保留成 `//C:/…`；`existsSync()` 因此失败，这种形态的媒体引用会返回空。盘符就是根，兜底现在会在盘符前去掉多余的前导斜杠，同时保持 UNC（`//server/share`）不变。该问题由 2026-12-03 的全面体检发现：既有测试早已断言「每个平台」，但 CI 只在 Linux 上跑，Windows 分支从未真正执行。
+
+## 0.6.127 (2026-12-02)
+
+### English
+
+- **Fix(provider): a host plugin's own `purpose` no longer crashes the turn, and such calls run as background work (issue #262).** `@deepseek-ai/dsh-timeline` calls the model with `purpose: 'timeline-report'`; `dsh-llm` lets producer packages declare their own purposes and states that a forwarding adapter may accept any string, but `purposePolicy()` looked the value up in a five-entry record and returned `undefined`, so `streamAttempt` threw `Cannot read properties of undefined (reading 'pinLowEffort')` on every background report (one session logged 179 consecutive failures). An undeclared purpose is now a first-class host-auxiliary call: read-only `plan` mode, no mirrored tool cards, no persisted conversation binding, and the neutral `aux-cwd` workspace so a report does not pay the project prefix. It keeps the reasoning effort the host asked for — pinning `low` would have silently discarded timeline's `reportReasoningEffort`. Because a level-0 report borrows the main session history as its message prefix, the synthetic goal / plan / ask continuations and recording resumption are switched off for these calls, and a non-empty `options.system` is forwarded (level-1+ summaries carry their JSON schema and style there) while an absent one never inherits the main system prompt. Declared purposes keep their existing policies byte for byte.
+- **Fix(provider): the whole system prompt survives a mid-session model switch (issue #261).** `dsh-system-prompt` sends the full prompt as the first `role: 'system'` message and later changes as incremental patches (a supersession notice plus the changed sections); only a full rebuild carries `source.reset === true`. `systemDelta()` took `messages.findLast()`, so after switching to an Antigravity model mid-conversation only the ~138-character patch was forwarded and the main prompt — including the Timeline planning rules — was lost, which is also why `timeline_tree` / `timeline_tasks` were never called. It now folds every system message in order and starts a new epoch at each `reset`, so the hash stays stable and the next turn still dedupes. An explicit `options.system` still wins.
+- **Fix(mcp): the reverse bridge binds a step again on DSH 0.2.3 (issue #260).** DSH 0.2.3 renamed the step-owned tool selection on the `system-prompt/assemble` context from `toolSet` (`ResolvedToolSet`, with `view(scope)`) to `toolStep` (`ToolStep`, with `declarations`). `BridgeSteps.capture()` required `toolSet`, so it silently stored nothing, no step was ever minted, agy never received `DSH_MCP_ROUTE`, and `/tools` answered an empty list forever — the bridge looked connected while exposing zero tools. Both shapes are now accepted, the adapted `view(scope)` still refuses any scope but the step's own agent, and `tools.execute()` receives `toolSet` and `toolStep` side by side so either host revision reads its own field. The payload was extracted to `src/host/bridge-execute-payload.ts`: it has now grown once per host revision (0.2.1 single call, 0.2.2 batch, 0.2.3 `toolStep`) and broke the bridge in production each time, so it gets its own module and regression suite.
+- **Fix(pool): the system-HOME primary account is seeded on a first install only — deleting it is now final.** `bootstrapDefaultAccount` used to re-create `acc_primary` on every start whenever no `systemHome` account was present, so a user who deliberately deleted that row got it back after each restart. Only a genuinely fresh install (no `pool.json` and no `pool.json.last-good`) now seeds it, and the decision is recorded as `primarySeeded` in `pool.json` (written when seeding, and back-filled for pre-marker pools that already lack the slot, so upgrading does not resurrect a deleted row either). Loading an existing pool still never rewrites account data. Signing the system account in again (`/agy auth`) is the explicit way back and now materializes the primary row itself (`materializePrimaryAccount`) instead of falling back to `accounts[0]` — that fallback used to relabel a backup slot with the system account's email and quota state after the primary had been deleted. A corrupt `pool.json` with no last-good snapshot is not treated as a first install: it starts empty with a `.corrupt-*` forensic copy and the user adds an account explicitly.
+
+### 中文
+
+- **修复(provider)：宿主插件自定义的 `purpose` 不再让回合崩溃，且这类调用按后台任务处理（issue #262）。** `@deepseek-ai/dsh-timeline` 以 `purpose: 'timeline-report'` 调用模型；`dsh-llm` 允许生产者包声明自己的 purpose，并明确转发适配器可以接受任意字符串，但 `purposePolicy()` 只在五项记录里查表、查不到返回 `undefined`，于是 `streamAttempt` 每次后台报告都抛 `Cannot read properties of undefined (reading 'pinLowEffort')`（有会话连续失败 179 次）。现在未声明的 purpose 是一等宿主辅助调用：只读 `plan` 模式、不镜像工具卡片、不持久化会话绑定、走中性 `aux-cwd` 工作区，报告不必为项目前缀付费。它保留宿主要求的推理档位——钉死 `low` 会静默丢掉时间线的 `reportReasoningEffort`。由于 Level 0 报告借用主会话历史作为消息前缀，这类调用关闭了 goal / plan / ask 合成续跑与 recording 续跑判定；显式非空的 `options.system` 会被转发（Level 1+ 汇总把 JSON Schema 与文风放在那里），而缺失时绝不继承主系统提示。已声明的 purpose 行为逐字节不变。
+- **修复(provider)：中途切模型后整段系统提示不再丢失（issue #261）。** `dsh-system-prompt` 首条 `role:'system'` 携带完整提示，之后只在切模型/改 section 时追加**增量补丁**（一段 supersession 通知 + 变更内容），只有全量重建才带 `source.reset === true`。`systemDelta()` 用 `messages.findLast()` 只取最后一条，于是中途切到 Antigravity 模型后只转发了约 138 字符的补丁，主系统提示（含 Timeline 规划规则）整体丢失——这也是 `timeline_tree` / `timeline_tasks` 从不被调用的原因。现在按顺序折叠全部 system 消息，并在每个 `reset` 处开启新纪元，哈希保持稳定、下一轮照常去重。显式 `options.system` 仍然优先。
+- **修复(mcp)：DSH 0.2.3 上反向桥重新绑定步骤（issue #260）。** DSH 0.2.3 把 `system-prompt/assemble` 上下文里的步骤工具集从 `toolSet`（`ResolvedToolSet`，带 `view(scope)`）改名为 `toolStep`（`ToolStep`，带 `declarations`）。`BridgeSteps.capture()` 只认 `toolSet`，于是静默什么都没存、步骤从未绑定、agy 进程拿不到 `DSH_MCP_ROUTE`、`/tools` 永远返回空列表——桥看起来连着，却暴露 0 个工具。现在两种形状都接受，适配出的 `view(scope)` 依旧拒绝除本步骤 agent 之外的任何 scope，`tools.execute()` 同时携带 `toolSet` 与 `toolStep`，各版本读自己那个字段。载荷已抽到 `src/host/bridge-execute-payload.ts`：它每个宿主版本都要长一次（0.2.1 单次调用、0.2.2 批量、0.2.3 `toolStep`），且每次都把桥打挂，因此单独成模块并配回归测试。
+- **修复(账号池)：系统 HOME 主账号只在首次安装时播种，删除后不再自动加回。** 以前只要池里没有 `systemHome` 账号，`bootstrapDefaultAccount` 就会在每次启动时重建 `acc_primary`，用户刻意删掉这一行后重启又冒出来。现在只有真正的首次安装（`pool.json` 与 `pool.json.last-good` 都不存在）才会播种，并把决定写入 `pool.json` 的 `primarySeeded`（播种时写入；升级前的老池若已缺失该行，则只回填标记、不重建，因此升级也不会复活被删的主账号）。加载已有池依旧不重写账号数据。想让系统账号回来，走 `/agy auth` 显式登录：它现在由 `materializePrimaryAccount()` 就地重建主账号行，而不再回落到 `accounts[0]`——那个回落会在主账号被删后把系统账号的邮箱与配额状态挂到某个备用账号上。损坏且无 last-good 快照的 `pool.json` 不算首次安装：池以空集启动、保留 `.corrupt-*` 取证副本，由用户显式添加账号。
+## 0.6.126 (2026-12-02)
+
+### English
+
+- **Docs: `docs/CONFIGURATION.md` says `respectExternalSignIn` defaults to `true`, as it has since v0.6.124.** The default was turned on in v0.6.124 without a note in these release notes, and the configuration table — the one place that documents defaults — kept saying `false`, so a reader would expect the opposite of what the plugin does. The row now gives the right default, says since when, and says that `false` restores the earlier behaviour (re-asserting the saved primary over an external sign-in).
+- **Test: documented defaults can no longer drift from the code.** A new test reads every default in `CONFIGURATION.md` that carries an environment variable and compares it with `defaultConfig()`. It understands the table's two legitimate spellings — a platform-dependent default ("`true` on Windows, `false` elsewhere") and a string in single quotes — so it reports only real drift; on the tree as it stood it reported exactly this one.
+- **Note on v0.6.124: it was never published to npm.** Its CI failed on the Linux runner (a media-route test, fixed in v0.6.125). Everything in it reaches npm users through v0.6.125; the GitHub release for 0.6.124 now says so.
+
+### 中文
+
+- **文档：`docs/CONFIGURATION.md` 中 `respectExternalSignIn` 的默认值为 `true`，自 v0.6.124 起如此。** 该默认值在 v0.6.124 被打开，版本说明里没有提及，而配置表——唯一记录默认值的地方——一直写着 `false`，读者会得到与插件实际行为相反的预期。现在这一行给出了正确的默认值、说明自何时起、并说明设为 `false` 可恢复早先的行为（用已保存的主账号覆盖外部登录）。
+- **测试：文档里的默认值不会再与代码漂移。** 新增一条测试，读取 `CONFIGURATION.md` 中每个带环境变量的默认值并与 `defaultConfig()` 比对。它理解配置表的两种合法写法——平台相关的默认值（"`true` on Windows, `false` elsewhere"）与单引号字符串——因此只对真实漂移报错；在修正前的代码上，它报告的恰好就是这一处。
+- **关于 v0.6.124：它从未发布到 npm。** 其 CI 在 Linux runner 上失败（一个媒体路由测试，已在 v0.6.125 修复）。它的全部内容通过 v0.6.125 到达 npm 用户；0.6.124 的 GitHub Release 上已注明这一点。
+
+## 0.6.125 (2026-12-02)
+
+### English
+
+- **Fix(media): a four-slash `file:////…` URL resolves on Linux again (release blocker).** v0.6.124 is tagged and released on GitHub but **could not be published to npm**: its coverage gate failed on the Linux runner in a media-route test. The cause is a platform difference, not the test — `fileURLToPath` returns `//tmp/a.png` for a four-slash URL everywhere, macOS folds the leading `//` in `resolve()` while Linux keeps it, so the file no longer existed as far as the route was concerned. agy still emits that legacy form, so on Linux those images stopped loading. The path is canonicalised to one leading slash after the `file://` conversion, in both the `fileURLToPath` branch and the manual fallback; interior slashes, bare root references and Windows UNC paths are untouched, as are the confinement rules. Verified on macOS; the Linux behaviour is what this release's CI run confirms.
+- **Also shipping: everything in v0.6.124 below**, which npm users have not been able to install yet — fixes for #256 (background-work detection across DSH-side jobs), #257 (`notifications/tools/list_changed` now really sent), #258, and the ACP / quota / MCP retry and warm-up hardening.
+
+### 中文
+
+- **修复(媒体)：四斜杠的 `file:////…` URL 在 Linux 上重新可解析（发布阻塞）。** v0.6.124 在 GitHub 上已打 tag、建了 Release，但**没能发到 npm**：覆盖率门禁在 Linux runner 上的一个媒体路由测试里失败了。原因是平台差异而非测试本身——对四斜杠 URL，`fileURLToPath` 在所有平台都返回 `//tmp/a.png`，macOS 的 `resolve()` 会折叠前导的 `//`，Linux 则保留，于是从路由看来文件不存在。agy 仍会发出这种旧写法，所以在 Linux 上这些图片停止加载。现在路径在 `file://` 转换后被规范化为单个前导斜杠（`fileURLToPath` 分支与手工回退分支都处理）；中间的斜杠、纯根引用、Windows UNC 路径，以及各项限制规则均未改动。已在 macOS 上验证；Linux 上的行为以本次发布的 CI 结果为准。
+- **同时带上 v0.6.124 的全部内容**（见下）——npm 用户此前一直装不到它：#256（跨 DSH 侧 job 的后台工作判定）、#257（`notifications/tools/list_changed` 真正发出）、#258 的修复，以及 ACP / 配额 / MCP 重试与预热的加固。
+
+## 0.6.124 (2026-12-02)
+
+### English
+
+- **Feat(visibility, subagents): add independent `showOrchestration` and `nativeSubagents` opt-outs, dedupe snapshots, and keep background tasks out of the subagent counter (issue #258).**
+  - `showOrchestration` (default `true`, env `DSH_AGY_SHOW_ORCHESTRATION`) hides the header Orchestration chip (`编排`), orchestrator planner/executor rows, and `gemini-pro-orchestrator*` picker entries (via `/status` & `/config` picker refresh) while direct `resolveModel()` lookups remain intact.
+  - `nativeSubagents` (default `true`, env `DSH_AGY_NATIVE_SUBAGENTS`) hides the standalone header subagent counter pill, injects a foreground prompt notice prohibiting AGY's built-in subagent tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `browser_subagent` while never restricting bridged `mcp_*` tools), denies those tools in ACP `session/request_permission` even under `skip` mode, and emits one visible warning step if attempted.
+  - `snapshotSessionSubagents()` and `snapshotSubagents()` now deduplicate items by `conversationId`, and `SubagentControl` filters out `Background Task` / `task:*` entries so background commands no longer masquerade as live native subagents.
+- **Fix(mcp): advertise and emit MCP `notifications/tools/list_changed` when step-bound tools update, and clarify `no-step-binding` on `/tools` (issue #257).** `bridge.mjs` watches a long-poll `ToolChangeHub` after `initialize` and pushes `notifications/tools/list_changed` whenever `enterBridgeStep` binds or releases a step or `/config` updates bridge settings; empty `/tools` responses now explain `reason: 'no-step-binding'`.
+- **Fix(background): recognize bounded structured markdown status announcements for the single continuation nudge (issue #256).** Multi-line status updates with headings or bullet lists (<= 800 chars, without code blocks or conclusion verdicts, whose trailing lines end on an explicit pending-work commitment) now qualify for the single bounded wakeup alongside single-paragraph lines.
+- **Fix(acp, provider, quota, warmup, client): harden retry gating, banner holding, slot/MCP hygiene, and warmup UI.** Hold potential transient `⚠` banners in `AcpBannerGate` until complete, classify retryable network/404/capacity failures across CLI & ACP without misreporting 401/auth, guard external system-HOME slots and orphan MCP cleanup, update cached model lineup alignment (`agy 1.5.21`), and surface unactivated / per-card warmup status cleanly in the console.
+
+### 中文
+
+- **新增(可见性 / 子代理)：独立提供 `showOrchestration` 与 `nativeSubagents` 开关、快照按 ID 去重，且后台任务不再冒充子代理计数（issue #258）。**
+  - `showOrchestration`（默认 `true`，环境变量 `DSH_AGY_SHOW_ORCHESTRATION`）可关闭头部「编排」按钮、模型设置页的编排角色行与选择器里的 `gemini-pro-orchestrator*` 入口，同时保留显式 model ID 的 `resolveModel()` 解析并在切换时即时刷新选择器。
+  - `nativeSubagents`（默认 `true`，环境变量 `DSH_AGY_NATIVE_SUBAGENTS`）可隐藏头部独立子代理计数胶囊，在非辅路回合注入禁用 AGY 原生子代理工具（`invoke_subagent` / `define_subagent` / `manage_subagents` / `browser_subagent`，绝不影响 `mcp_*` 桥接工具）的指令，在 ACP `session/request_permission` 中（即使处于 `skip` 模式）直接拒绝这些原生工具，并在首次触发时记录一条可见告警。
+  - `snapshotSessionSubagents()` 与 `snapshotSubagents()` 按 `conversationId` 去重，`SubagentControl` 与 `SessionStatus` 过滤 `Background Task` / `task:*` 条目，防止后台命令充当子代理计数。
+- **修复(mcp)：当步骤绑定工具变化时主动推送 `notifications/tools/list_changed`，并在 `/tools` 空返回时给出 `reason: 'no-step-binding'`（issue #257）。** `bridge.mjs` 在 `initialize` 后挂载长轮询监听 `ToolChangeHub`，当 `enterBridgeStep` 绑定/释放步骤或 `/config` 修改桥接配置时实时通知 DSH 刷新工具清单。
+- **修复(后台)：支持有界结构化 Markdown 进度宣告的单次续接唤醒（issue #256）。** 当回复为 800 字以内、含标题或列表但无代码块与总结性结论词、且末尾明确承诺「完成后立即汇报/继续」的状态更新时，触发一次有界续跑，真正完成的报告与代码块继续严格排除。
+- **修复(acp / 配额 / 预热 / 客户端)：加固重试分类、瞬态横幅缓冲、凭据槽与 MCP 清理及预热界面展示。** 通过 `AcpBannerGate` 缓冲多块 `⚠` 瞬态横幅，统一 CLI/ACP 侧 404/网络/容量错误的可重试分类而不误报鉴权失败，强化外部系统 HOME 凭据保护与孤儿 MCP 清理，对齐 `agy 1.5.21` 线上目录并完善控制台每张账号卡的预热状态展示。
+
+## 0.6.123 (2026-12-02)
+
+### English
+
+- **Fix(acp, background): a session with live background work is no longer evicted while idle (merges PR #253 by @franksong2702).** An idle `agy acp` process was retired on a timer that only asked whether a prompt was running — not whether the process was still doing anything for the user. A backgrounded `run_command` (a daemon, or one that outlived its wait), a recurring `schedule({ CronExpression })`, a pending one-shot timer or an alive subagent therefore lost their host mid-flight, and recurring crons were dropped outright. A new `ActiveWorkGuard` now checks, before any idle eviction, whether the process has direct non-MCP worker children (read off the event loop, as in #229) or standing session work, and keeps it; each entry is re-verified against agy's own records every time, so nothing is retained after the work is really over. This is independent of `backgroundWakeup`, whose default stays off.
+- **Fix(acp): releasing a turn for a one-shot timer no longer kills its background work (merges PR #253 by @franksong2702).** The release of #225 sends `session/cancel`, and agy answers that by stopping the whole cascade tree — so a turn that armed a timer next to a daemon, a cron or a subagent took them all down. The release is now skipped whenever the turn or the session owns such work; the turn simply stays open, as it did before #225.
+- **Fix(quota): a repeated model-scoped 429 no longer cancels the whole session (merges PR #252 by @franksong2702).** The first model-scoped failure recorded its family in the live controller's "cooled" set before returning, so the second one fell through to the family path: the session was cancelled and, on ACP, every running background task with it. A model-scoped failure now returns before it touches that set and is de-duplicated per model, so an image model that runs out stays an image-model problem.
+- **Fix(acp): a transient upstream `NOT_FOUND (code 404)` is recognised as a status banner (merges PR #254 by @Ronnoc).** agy reports it as one or two lines of assistant text and a normal end of turn, which settled as a green reply carrying the error. It is now handled like the 401 / 503 / 504 banners: a banner-only turn discards the process and falls back, a trailing one fails cleanly and stays retryable. The rule is anchored on the status glyph, so a tool's own "not found" is never mistaken for it.
+
+### 中文
+
+- **修复(acp / 后台)：有活后台工作的会话不再被当作空闲淘汰（合并 PR #253，作者 @franksong2702）。** 空闲的 `agy acp` 进程此前按一个只问"有没有提示在跑"的定时器退役——不问这个进程是否还在为用户干活。于是转后台的 `run_command`（守护进程，或超过等待时间仍在运行的命令）、周期性的 `schedule({ CronExpression })`、待触发的一次性定时器、以及存活的子代理，都会在半途失去宿主；周期性 cron 更是被直接丢弃。新增的 `ActiveWorkGuard` 在任何空闲淘汰前检查该进程是否有**非 MCP 的直系工作子进程**（在事件循环之外读取，与 #229 一致）或持久的会话工作，有则保留；每个条目在每次评估时都对照 agy 自己的记录重新核实，工作真正结束后不会被继续保留。它独立于 `backgroundWakeup`，后者默认仍为关闭。
+- **修复(acp)：为一次性定时器释放回合时，不再连带杀掉后台工作（合并 PR #253，作者 @franksong2702）。** #225 的释放会发送 `session/cancel`，而 agy 以"停止整棵级联树"来回应——于是回合在守护进程、cron 或子代理旁边上了定时器，就把它们一起带走了。现在只要回合或会话拥有这类工作，就跳过释放；回合保持打开，与 #225 之前一致。
+- **修复(配额)：重复的模型级 429 不再取消整个会话（合并 PR #252，作者 @franksong2702）。** 第一次模型级失败在返回前把自己的家族记进了实时控制器的"已冷却"集合，于是第二次落到了家族路径上：会话被取消，在 ACP 上还会连带取消所有正在运行的后台任务。模型级失败现在在触碰该集合之前就返回，并按模型去重——图像模型额度用完，只是图像模型的问题。
+- **修复(acp)：上游临时的 `NOT_FOUND (code 404)` 被识别为状态横幅（合并 PR #254，作者 @Ronnoc）。** agy 把它当作一两行助手文本加正常结束发回来，此前会落成一条带着错误文字的绿色回复。现在它与 401 / 503 / 504 横幅同样处理：仅横幅的回合丢弃进程并回退，尾部横幅则干净失败且保持可重试。规则锚定在状态图标上，工具自己的"未找到"不会被误认。
+
+## 0.6.122 (2026-12-02)
+
+### English
+
+- **Fix(accounts): a plan upgrade shows up within a day, without a manual sync (issue #250).** The background quota refresh skipped the `agy acp` tier probe for every account whose tier was already ACP-verified, so it only ran again on a manual sync — an account upgraded from Pro to Ultra kept its Pro badge indefinitely, because the quota summary cannot tell the two plans apart. A verified tier is now re-checked once its re-verify window has elapsed (24 hours): the badge follows the subscription within a day, and no poll starts an `agy acp` child more often than that. Only a real answer restarts the window; a failed probe falls back to the existing back-off and never counts as a fresh verification.
+- **Fix(accounts): the discovered model catalog outranks stale quota buckets for Claude / GPT-OSS access (merges PR #251 by @Ronnoc).** Quota buckets only ever merge, so an account that lost third-party access kept showing Claude and GPT-OSS bars — and an active cooldown for a family it can no longer use — as long as old buckets lingered. When the account's own `agy models` catalog is available it is now authoritative, matching how the per-model rows already decide; the cached buckets and cooldowns remain the fallback when discovery has not answered.
+- **Fix(accounts): a Gemini-only account keeps its expand control (merges PR #251 by @Ronnoc).** Hiding the "Claude & GPT-OSS" toggle for accounts without those families also hid the per-model breakdown of their Gemini models. The toggle stays whenever there are model details to show, labelled "expand models" when neither secondary family is available, and the collapsed cooling hint no longer lists a family the account cannot use.
+
+### 中文
+
+- **修复(账号)：套餐升级后一天内徽标自动更新，无需手动同步（issue #250）。** 后台配额刷新会跳过所有“已由 ACP 验证过档位”的账号，探测只在手动同步时才再跑——于是从 Pro 升级到 Ultra 的账号会无限期显示 Pro，因为配额摘要根本分不出这两个套餐。现在已验证的档位在复核窗口（24 小时）到期后会被重新检查：徽标在一天内跟上订阅，且任何轮询起 `agy acp` 子进程的频率都不会高于此。只有真实应答才会重置窗口；探测失败走既有的退避重试，绝不会被算作一次新的验证。
+- **修复(账号)：判定 Claude / GPT-OSS 权限时，按账号发现的模型清单优先于过期的配额桶（合并 PR #251，作者 @Ronnoc）。** 配额桶只会合并、不会清除，所以失去第三方权限的账号只要旧桶还在，就会一直显示 Claude 与 GPT-OSS 的配额条——甚至是一个它已无法使用的家族的生效中冷却。现在只要该账号自己的 `agy models` 清单可用，就以它为准（与每模型行的判定方式一致）；发现尚未回答时，仍回退到缓存的配额桶与冷却。
+- **修复(账号)：纯 Gemini 账号保留展开控件（合并 PR #251，作者 @Ronnoc）。** 为没有这两个家族的账号隐藏“展开 Claude 与 GPT-OSS”开关时，把 Gemini 模型的逐模型明细也一并藏掉了。现在只要有可展示的模型明细，开关就保留；两个次级家族都不可用时标签改为“展开模型”，折叠态的冷却提示也不再列出账号无法使用的家族。
+
+## 0.6.121 (2026-12-02)
+
+### English
+
+- **Fix(accounts): the "Expand Claude & GPT-OSS quotas" section appears only for accounts that can use those families (merges PR #249 by @Ronnoc).** A Gemini-only account no longer shows an expand toggle that leads to two empty quota bars. Access is read from the account's cached quota bucket, an active cooldown, or its discovered per-account catalog — the same evidence the panel already lists — and each bar renders only for a family the account actually has.
+- **Fix(accounts): an account nobody has asked about yet keeps its expand entry.** As merged, the check answered "no access" whenever it found none of that evidence — which is the normal state of a freshly added account until its first quota poll and model discovery have run. The control would have vanished for exactly the user who had just added an account, then come back on its own. "No access" now needs evidence that the account was ever asked (a stored quota bucket, a cooldown it once served, or an answer from discovery); once any of them lands the behaviour is the PR's.
+- **Docs: the agy 1.5.21 model lineup drift is recorded, not applied.** `agy models` on 1.5.21 stops listing the whole Argon family, every 3.x Flash, 3.1 Pro and both Claude families, and adds `gemini-4-hydrogen-xhigh` plus two Orchestrator tiers, while v0.6.120 only followed the 3.8 Flash retirement. The evidence points at account-scoped visibility rather than a global retirement — 1.5.21 shipped without release notes, model visibility has always depended on sign-in and account type, the same machine's 1.5.20 discovery still lists Claude, and four families leaving at once appears in no changelog — so the offline fallback lineup is left as it is rather than removing models users may still be able to run. The backlog records both outcomes and how to tell them apart.
+
+### 中文
+
+- **修复(账号)：只有能使用 Claude / GPT-OSS 的账号才显示“展开 Claude 与 GPT-OSS 配额”（合并 PR #249，作者 @Ronnoc）。** 纯 Gemini 账号不再出现一个点开后只有两条空配额条的开关。权限依据与面板已有的信息同源——账号缓存的配额桶、生效中的冷却、或其按账号发现的模型清单——并且每个家族的配额条只在账号确实拥有该家族时渲染。
+- **修复(账号)：尚未被询问过的账号保留展开入口。** 按合并时的写法，只要找不到上述任何依据就判为“无权限”——而这对刚添加的账号是常态，要到首次配额轮询和模型发现跑过为止。于是这个控件恰好在用户刚添加账号后消失，之后又自己回来。现在“无权限”需要账号**曾被询问过**的证据（已存的配额桶、曾服务过的冷却、或发现给出的答案）；其中任一落地后，行为与 PR 完全一致。
+- **文档：记录 agy 1.5.21 的型号清单漂移，但不照单应用。** 1.5.21 的 `agy models` 不再列出整个 Argon 家族、所有 3.x Flash、3.1 Pro 与两个 Claude 家族，新增 `gemini-4-hydrogen-xhigh` 与两个 Orchestrator 档位；而 v0.6.120 只跟随了 3.8 Flash 的退役。证据指向**账号可见范围**而非全局退役——1.5.21 没有发布说明、模型可见性一直取决于登录身份与账号类型、同一台机器上 1.5.20 的发现结果仍含 Claude、四大家族同时消失不见于任何版本说明——因此离线兜底清单保持原样，不去删除用户可能仍能运行的模型。待办里记录了两种结论及区分方法。
+
 ## 0.6.120 (2026-12-01)
 
 ### English

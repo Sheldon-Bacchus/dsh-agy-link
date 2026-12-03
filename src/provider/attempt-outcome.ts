@@ -9,7 +9,9 @@ import { LlmError, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { withRunLogTail } from './failure-log-tail.ts'
 import {
   Err,
+  extractAgyFailureBanner,
   extractAgyQuotaBanner,
+  isAgyFailureBanner,
   isHardQuotaResultError,
   isTransportFailure,
   looksLikeAuthFailure,
@@ -17,6 +19,7 @@ import {
   looksLikeRateLimit,
   looksLikeTosViolation,
   networkRetryDelayMs,
+  TrailingBannerTracker,
   type AgyEvent,
   type PluginConfig,
 } from '../common/types.ts'
@@ -46,6 +49,7 @@ import {
   createAttemptSlot,
   orchestratorSettingsCoveredByAcp,
   resolveEffectiveAgySettings,
+  sanitizeAndTrimPrompt,
   type AttemptDeps,
   type AttemptInput,
   type AttemptRecorder,
@@ -89,7 +93,7 @@ function createDispatchHeartbeat(deps: AttemptDeps, startedAt: number): { start:
 }
 
 /** Acquire the machine-wide credential slot (skipped under node:test). */
-function acquireSlotLease(
+async function acquireSlotLease(
   deps: AttemptDeps,
   input: AttemptInput,
   dispatchHardCapMs: number,
@@ -98,17 +102,16 @@ function acquireSlotLease(
   // NODE_TEST_CONTEXT, and the fake-agy pool tests build accounts that do not
   // own the machine's system login. Their credential-slot unit tests inject a
   // fake IO and still exercise the handoff directly.
-  if (process.env.NODE_TEST_CONTEXT !== undefined) return Promise.resolve(undefined)
+  if (process.env.NODE_TEST_CONTEXT !== undefined) return undefined
   const { cfg, account, signal } = input
   // On agy >= 1.5, isolated accounts pass SSH_CONNECTION so agy bypasses the
   // shared Windows Credential Manager completely — lock-free multi-account concurrency!
-  if (
-    process.platform === 'win32'
-    && account?.dir
-    && !account.systemHome
-    && supportsSshIsolation(deps.agyVersion?.() ?? null)
-  ) {
-    return Promise.resolve(undefined)
+  if (process.platform === 'win32' && account?.dir && !account.systemHome) {
+    let ver = deps.agyVersion?.() ?? null
+    if (ver === null && deps.resolveAgyVersion) {
+      ver = await deps.resolveAgyVersion().catch(() => null)
+    }
+    if (supportsSshIsolation(ver)) return undefined
   }
   return acquireCredentialSlot(account ?? undefined, deps.pool, {
     baseDir: deps.pool?.dir,
@@ -280,6 +283,15 @@ export async function* dispatchCredentialSlot(
   return createAttemptSlot(release, slotLease, deps.log)
 }
 
+function trailingAgyFailureBanner(rec: RunRecording): string | null {
+  const tracker = new TrailingBannerTracker()
+  for (let i = 0; i < rec.length; i++) {
+    const ev = rec.eventAt(i)
+    if (ev && ev.kind !== 'result') tracker.note(ev)
+  }
+  return tracker.current
+}
+
 /** Evidence + failure for one settled run (pure classification inputs). */
 function classifyRun(input: {
   cfg: PluginConfig
@@ -303,9 +315,13 @@ function classifyRun(input: {
     && looksLikeTosViolation(r.response)
   const errorResponseTos = r !== null && !r.ok && looksLikeTosViolation(r.response)
   const errorResponseHardQuota = r !== null && isHardQuotaResultError(r.ok, r.error, r.response)
+  const errorResponseFailureBanner = r !== null
+    ? (extractAgyFailureBanner(r.response) ?? (!r.ok && r.error && isAgyFailureBanner(r.error) ? r.error : undefined))
+    : undefined
+  const failureBanner = errorResponseFailureBanner ?? trailingAgyFailureBanner(rec) ?? undefined
   const liveQuota = quotaFailover !== null
   const consumable =
-    !liveQuota && r !== null && (r.ok || r.response !== '') && !zeroUsageTos && !errorResponseTos && !errorResponseHardQuota
+    !liveQuota && r !== null && (r.ok || r.response !== '') && !zeroUsageTos && !errorResponseTos && !errorResponseHardQuota && failureBanner === undefined
   const runLogText = readAgyRunLogText(runLogHome, runLogsBefore)
   const logQuotaHint =
     !consumable && !liveQuota
@@ -323,6 +339,7 @@ function classifyRun(input: {
     !consumable && r && (!r.ok || zeroUsageTos || errorResponseHardQuota)
       ? (r.error ?? (errorResponseHardQuota ? (extractAgyQuotaBanner(r.response) ?? r.response) : r.response))
       : '',
+    failureBanner,
     liveQuota ? quotaFailover.rawErrorText : '',
     logQuotaHint,
   ]
@@ -350,6 +367,7 @@ function classifyRun(input: {
     rawErrText,
     isRateLimit,
     silentTimeout,
+    ...(failureBanner !== undefined ? { failureBanner } : {}),
   })
   if (failure && liveQuota && failure.code === Err.RATE_LIMIT && parser.stats.lastResultError === undefined && outcome.stderrTail === '') {
     failure.message = 'Google Antigravity quota / rate limit reached (subagent/tool): ' + quotaFailover.errorText
@@ -427,7 +445,7 @@ export async function handleAttemptOutcome(
   // success and on any non-transport failure, so only a sustained outage
   // escalates.
   if (failure !== null) {
-    if (failure.code === Err.NETWORK) {
+    if (failure.code === Err.NETWORK || failure.code === Err.OVERLOADED) {
       failure.retryAfterMs = networkRetryDelayMs(deps.noteNetworkFailure(sessionKey))
     } else {
       deps.clearNetworkStreak(sessionKey)
@@ -496,24 +514,22 @@ export async function* runAgyAttempt(
   deps: AttemptDeps,
   input: AttemptInput,
 ): AsyncGenerator<StreamChunk, RunRecording, void> {
-  // Refresh/sync credentials for both primary (WSL disk token) and isolated accounts before spawn.
-  if (input.account && deps.ensureFreshToken) {
-    await deps.ensureFreshToken(input.account).catch(() => false)
+  // Trim/sanitize the prompt BEFORE waiting for the slot so trim warnings log
+  // deterministically and dispatch sees the exact NUL-sanitized prompt.
+  const sanitizedPrompt = sanitizeAndTrimPrompt(input.prompt, input.cfg, deps.log)
+  const attemptInput: AttemptInput = { ...input, prompt: sanitizedPrompt }
+  // Refresh/sync credentials once before slot acquisition.
+  if (attemptInput.account && deps.ensureFreshToken) {
+    const ok = await deps.ensureFreshToken(attemptInput.account).catch(() => false)
+    if (ok) attemptInput.tokenRefreshedFor = attemptInput.account.id
   }
-  const recorder = createAttemptRecorder(deps, input.cfg, input.account, input.binding?.conversationId, true, {
-    family: input.family,
-    activeModel: input.activeModel,
-  }, input.isBackgroundAux === true)
-  // Build the argv (and tail-trim an over-budget prompt) BEFORE waiting for
-  // the slot, exactly as the former inline block did — the trim warning is
-  // logged even when the dispatch later aborts.
-  let spawn = buildSpawnArgs(input, recorder.printTimeoutMinutes, deps.log)
-  const attemptInput: AttemptInput = { ...input, prompt: spawn.prompt }
-  // Dispatch sees the NUL-sanitized prompt: its failure path clears the
-  // in-flight marker with the same string the former inline block used.
+  const initialAccountId = attemptInput.account?.id
   const slot = yield* dispatchCredentialSlot(deps, attemptInput)
-  recorder.rec.accountId = attemptInput.account?.id
-  recorder.setTrackerSession?.(attemptInput.sessionKey)
+  // If slot failover switched accounts, refresh the newly chosen account once.
+  if (attemptInput.account && attemptInput.account.id !== initialAccountId && deps.ensureFreshToken) {
+    const ok = await deps.ensureFreshToken(attemptInput.account).catch(() => false)
+    if (ok) attemptInput.tokenRefreshedFor = attemptInput.account.id
+  }
   const effectiveAgySettings = resolveEffectiveAgySettings(attemptInput)
   // Orchestrator-only overrides are written to the account's settings.json by
   // the ACP path itself, so they no longer force the batch CLI (issue #204).
@@ -522,23 +538,35 @@ export async function* runAgyAttempt(
   if ((attemptInput.transport ?? attemptInput.cfg.transport) === 'acp' && deps.runAcp && !attemptInput.jsonSchema && (!effectiveAgySettings || acpCoversSettings)) {
     const acpRec = await deps.runAcp(deps, attemptInput, slot).catch(() => null)
     if (acpRec !== null) {
-      recorder.stop()
       return acpRec
     }
     if (input.binding && !attemptInput.binding) {
-      // ACP invalidated the saved conversation. The precomputed CLI argv still
-      // points at it and may omit instructions only that conversation received.
+      // ACP invalidated the saved conversation. If the prompt omitted system
+      // sections that cannot be restored, fail cleanly instead of sending half a prompt.
       if (input.systemWatermarks?.nextSystemHash && !attemptInput.systemWatermarks?.nextSystemHash) {
         slot.releaseOnce()
-        recorder.stop()
-        deps.clearInFlightPrompt(input.sessionKey, input.prompt)
+        deps.clearInFlightPrompt(input.sessionKey, attemptInput.prompt)
         throw new LlmError('Unable to restore the full prompt after ACP session reset', Err.PROCESS_EXIT)
       }
-      recorder.streamCid = null
-      spawn = buildSpawnArgs(attemptInput, recorder.printTimeoutMinutes, deps.log)
     }
   }
-  const spawned = await startAttemptProcess(deps, attemptInput, spawn, recorder, slot)
+  // Allocate the CLI recorder + conversation snapshot ONLY when CLI actually runs
+  // (prevents leaking an unsettled RunRecording on every ACP turn and ensures the
+  // recorder binds to the post-failover account).
+  const recorder = createAttemptRecorder(deps, attemptInput.cfg, attemptInput.account, attemptInput.binding?.conversationId, true, {
+    family: attemptInput.family,
+    activeModel: attemptInput.activeModel,
+  }, attemptInput.isBackgroundAux === true)
+  recorder.setTrackerSession?.(attemptInput.sessionKey)
+  const spawn = buildSpawnArgs(attemptInput, recorder.printTimeoutMinutes, deps.log)
+  let spawned: Awaited<ReturnType<typeof startAttemptProcess>>
+  try {
+    spawned = await startAttemptProcess(deps, attemptInput, spawn, recorder, slot)
+  } catch (err) {
+    recorder.stop()
+    recorder.rec.settle({ kind: 'error', code: Err.PROCESS_EXIT, message: 'spawn failed: ' + brief(String(err)) })
+    throw err
+  }
   void handleAttemptOutcome(deps, attemptInput, { ...spawned, recorder, slot, spawn }).catch((err) => {
     slot.releaseOnce()
     recorder.rec.settle({ kind: 'error', code: Err.PROCESS_EXIT, message: 'internal error: ' + brief(String(err)) })

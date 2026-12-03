@@ -26,7 +26,7 @@ import { agyNotInstalledMessage } from './provider/call-context.ts'
 import { sweepDir } from './host/media.ts'
 import { sweepMediaCache } from './host/media-transcode.ts'
 import { stateDir } from './common/config.ts'
-import { mcpRegistryTargets, pruneDeadBridgeEntries, registerBridgeMcpConfig, startMcpBridge, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
+import { mcpRegistryTargets, pruneBridgeRegistryTargets, registerBridgeMcpConfig, sanitizeShimPath, startMcpBridge, syncStandaloneSchemaDoctor, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
 import { observeBridgeAssemblies } from './host/bridge-steps.ts'
 import type { GoalServiceLike } from './host/commands/shared.ts'
 import { runBootHygiene } from './host/boot-hygiene.ts'
@@ -211,7 +211,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   if (getConfig().slashCommandsEnabled !== false) {
     for (const def of agySlashCommandDefinitions({
       deps: () => agyDeps,
-      armForcedPlan: services.armForcedPlan,
+      armForcedPlan: services.armForcedPlan, clearForcedPlan: services.clearForcedPlan,
       planMode: () => ctx.get('planMode' as never) as { enter?: (agent: unknown) => unknown } | undefined,
     })) {
       ctx.commands.register(def)
@@ -322,6 +322,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           bin,
           pool: () => pool,
           agyVersion: version,
+          resolveAgyVersion: services.resolveVersion,
           acquire: (sig) => services.semaphore.acquire(sig),
           log,
           catalog: () => catalog.get(),
@@ -401,14 +402,14 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
 
   // The /config route is module-owning, so it calls back through this hook to
   // re-sync the ask/mirror tools after a config write (same as the old inline route).
-  services.onConfigWritten = (key, value) => {
-    void key
-    void value
+  services.onConfigWritten = (_key, _value) => {
     syncAdapterRegistration()
     syncAskTool()
     syncImageTool()
     syncMirrorTool()
     syncMcpBridge()
+    // Scope / allowlist / always-load changes alter visible tools (#257).
+    bridgeState.bridge?.noteToolsChanged()
   }
 
   // ---- HTTP surface for the client half ----
@@ -513,30 +514,33 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     mcpRegistryTargets(cfg, pool.getAccounts().flatMap((acc) => (acc.dir ? [acc.dir] : [])), isolatedHomeEnv, process.cwd())
   const syncMcpBridge = (): void => {
     const cfg = getConfig()
-    // Dead `dsh-tools-*` entries are pruned whether or not the bridge runs: with
-    // `mcpBridge: false` nothing else touches these files, so a host that was
-    // force-killed left entries that make every agy spawn dial a dead server
-    // (issue #243). Idempotent: a clean file is not rewritten.
-    if (cfg.enabled) {
-      for (const file of registryTargets(cfg)) {
-        try {
-          pruneDeadBridgeEntries(file, log)
-        } catch (err) {
-          log('mcp: could not prune ' + file + ': ' + String(err))
-        }
-      }
-    }
+    const targets = cfg.enabled ? registryTargets(cfg) : []
+    pruneBridgeRegistryTargets(targets, log)
     const want = cfg.mcpBridge && cfg.enabled
+    const bridgeScript = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
+    const applyStandaloneDoctor = () => {
+      const cur = getConfig()
+      const curWant = cur.mcpBridge && cur.enabled
+      syncStandaloneSchemaDoctor(bridgeState, !curWant && cur.enabled ? registryTargets(cur) : [], {
+        enabled: cur.enabled && cur.mcpSchemaDoctor && !curWant,
+        shimScript: sanitizeShimPath(bridgeScript),
+        nodeBin: process.execPath,
+        isElectron: process.versions.electron !== undefined,
+        log,
+      })
+    }
+    if (!want && bridgeState.bridge !== null) {
+      void teardownBridgeState(bridgeState).then(() => { if (!bridgeDisposed) applyStandaloneDoctor() })
+    } else {
+      applyStandaloneDoctor()
+    }
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       bridgeStarting = true
       void (async () => {
         try {
-          // fileURLToPath resolves file:/// URLs correctly on Windows
-          // (URL.pathname would yield /C:/... there and break the spawn).
-          const script = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
           const toolsSvc = ctx.get('tools') as ToolsServiceLike | undefined
           const bridge = await startMcpBridge({
-            bridgeScript: script,
+            bridgeScript,
             tools: () => (ctx.get('tools') as ToolsServiceLike | undefined),
             allowlist: () => getConfig().mcpToolAllowlist,
             scope: () => getConfig().mcpBridgeScope,
@@ -554,8 +558,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           bridgeState.bridge = bridge
           // `agy` 1.4+ ignores a workspace `.mcp.json` and only loads the global
           // registry, so that is the default target (issue #55).
-          const uniqueTargets = registryTargets(cfg)
-          for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file)
+          const uniqueTargets = registryTargets(current)
+          for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file, current.mcpSchemaDoctor)
           log('mcp bridge ready at ' + bridge.url + ' (registries: ' + uniqueTargets.join(', ') + ')' + (toolsSvc ? '' : ' (tools service not yet available)'))
         } catch (e) {
           await teardownBridgeState(bridgeState)
@@ -564,8 +568,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           bridgeStarting = false
         }
       })()
-    } else if (!want && bridgeState.bridge !== null) {
-      void teardownBridgeState(bridgeState)
+    } else if (want && bridgeState.bridge !== null) {
+      for (const file of targets) registerBridgeMcpConfig(bridgeState, file, cfg.mcpSchemaDoctor)
     }
   }
   syncMcpBridge()

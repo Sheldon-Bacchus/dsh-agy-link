@@ -47,10 +47,12 @@ export interface StatusPayload {
 	backgroundWakeup?: boolean;
 	mcpBridge?: boolean;
 	mcpBridgeScope?: 'all' | 'host-only';
+	mcpSchemaDoctor?: boolean;
 	bridgeDiagnostic?: import('../common/bridge-tools.ts').BridgeDiagnostic | null;
 	imageTool?: boolean;
 	syncAccountCustomizations?: boolean;
 	workspaceRoot?: string;
+	addDirs?: readonly string[];
 	defaultModel?: string;
 	defaultEffort?: string;
 	orchestratorPlannerModel?: string;
@@ -69,6 +71,8 @@ export interface StatusPayload {
 	pool?: AccountPoolData;
 	/** Account ids with a quota refresh in flight on the host (real progress). */
 	quotaRefreshing?: readonly string[];
+	/** True only while a full-pool quota refresh sweep is running on the host. */
+	quotaRefreshAll?: boolean;
 	/** Live + last-run warmup state exposed by the host WarmupService. */
 	warmupState?: WarmupStatusSnapshot | null;
 	poolAuth?: {
@@ -105,6 +109,8 @@ export interface StatusPayload {
 	translateEffort?: string;
 	showHeaderBadge?: boolean;
 	showTranslateAction?: boolean;
+	showOrchestration?: boolean;
+	nativeSubagents?: boolean;
 	builtInMediaPreviewOnly?: boolean;
 	poolWideCatalog?: boolean;
 	imageModel?: string;
@@ -162,6 +168,18 @@ function safeStringify(st: StatusPayload | null): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Strip diagnostic-only volatile fields (`cacheStats`, `lastRun`) that no
+ * client UI reads so background turns do not re-render mounted consoles.
+ */
+function comparableStatusJson(st: StatusPayload | null): string | null {
+	if (st === null) return null;
+	const rec = st as Record<string, unknown>;
+	if (!('cacheStats' in rec) && !('lastRun' in rec)) return safeStringify(st);
+	const { cacheStats: _c, lastRun: _l, ...uiRelevant } = rec;
+	return safeStringify(uiRelevant as StatusPayload);
 }
 
 function cancelPendingPersist(): void {
@@ -255,7 +273,7 @@ function isStatusEqual(a: StatusPayload | null, b: StatusPayload | null): boolea
  */
 export function isUiVisible(
 	status: StatusPayload | null | undefined,
-	key: 'showHeaderBadge' | 'showTranslateAction',
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents',
 ): boolean {
 	return status?.[key] !== false
 }
@@ -292,14 +310,15 @@ function bindSettleFlush(): void {
 }
 
 /** Single writer for the shared status snapshot (poll loop, refresh, tests). */
-function publishStatus(st: StatusPayload, etag: string | null = null, preSerialized: string | null = null): void {
-	const json = preSerialized ?? safeStringify(st);
+function publishStatus(st: StatusPayload, etag: string | null = null, preSerializedComparable: string | null = null): void {
+	const comparable = preSerializedComparable ?? comparableStatusJson(st);
+	const persistable = comparable ?? safeStringify(st);
 	statusCache = st;
 	lastPublishedEtag = etag;
-	lastPublishedJson = json;
+	lastPublishedJson = comparable;
 	setBuiltInMediaPreviewOnly(st.builtInMediaPreviewOnly === true);
-	if (json !== null) {
-		schedulePersistStatus(json);
+	if (persistable !== null) {
+		schedulePersistStatus(persistable);
 	}
 	if (isScrollActive()) {
 		pendingPublish = st;
@@ -328,7 +347,7 @@ async function statusPollTick(force = false): Promise<void> {
 	// 304 Not Modified, unchanged ETag, or equal JSON skips notification and re-renders.
 	if (res.kind === 'ok' && seq === statusFetchSeq) {
 		if (res.etag !== null && res.etag === lastPublishedEtag) return;
-		const nextJson = safeStringify(res.data);
+		const nextJson = comparableStatusJson(res.data);
 		if (lastPublishedJson !== null && nextJson !== null) {
 			if (nextJson === lastPublishedJson) {
 				lastPublishedEtag = res.etag;

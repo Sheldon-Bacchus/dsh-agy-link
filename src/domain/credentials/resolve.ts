@@ -57,12 +57,16 @@ export async function resolvePrimaryCredentialAt(
   const { baseDir, homeDir, proxyUrl, force, platform } = input
   const log = input.log ?? ((): void => {})
 
+  const accounts = pool?.getAccounts() ?? []
+  const primary = accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary')
+  if (pool !== undefined && accounts.length > 0 && !primary) {
+    log('[agy-link] no system-HOME primary account in pool; skipping primary credential resolution')
+    return null
+  }
+
   const stored = readPrimaryCredentialAt(baseDir)
   if (stored && force !== true) return stored
 
-  const accounts = pool?.getAccounts() ?? []
-  const primary =
-    accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary') ?? accounts[0]
   const expectedEmail = primary?.email
 
   const candidates: Array<{ where: string; raw: string | null }> = []
@@ -72,7 +76,9 @@ export async function resolvePrimaryCredentialAt(
       raw: readTokenFileRaw(accountTokenFilePath(primary, homeDir)),
     })
   }
-  if (platform.platform === 'win32') candidates.push({ where: 'credential slot', raw: platform.readSlot() })
+  if (platform.platform === 'win32') {
+    candidates.push({ where: 'credential slot', raw: (platform.readSlotFresh ?? platform.readSlot)() })
+  }
 
   for (const candidate of candidates) {
     if (!candidate.raw) continue
@@ -89,7 +95,7 @@ export async function resolvePrimaryCredentialAt(
     }
     const email = await platform.identify(candidate.raw, proxyUrl)
     if (!email) continue
-    if (expectedEmail && email !== expectedEmail) {
+    if (expectedEmail && email.toLowerCase() !== expectedEmail.toLowerCase()) {
       log(
         `[agy-link] primary credential candidate "${candidate.where}" belongs to ${email}, ` +
           `expected ${expectedEmail} — skipped`,

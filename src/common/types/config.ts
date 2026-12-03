@@ -88,7 +88,7 @@ export interface PluginConfig {
    * kill them on exit). Only processes whose parent is already dead are killed.
    */
   reapOrphanMcp: boolean
-  /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145). */
+  /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145, default: true). */
   respectExternalSignIn: boolean
   /**
    * macOS opt-in: use file-based isolated pool credentials exclusively and skip
@@ -158,6 +158,8 @@ export interface PluginConfig {
   compactionMaxChars: number
   /** Lock the working directory for agy spawns; empty string = process.cwd(). */
   workspaceRoot: string
+  /** Extra directories always granted to agy (`--add-dir` / ACP `additionalDirectories`). */
+  addDirs: readonly string[]
   fallbackModels: readonly FallbackModelDef[]
   /**
    * Model ids hidden from the DSH model picker (deny-list: anything not
@@ -184,6 +186,8 @@ export interface PluginConfig {
   mediaMaxImages: number
   /** Experimental: expose DSH tools to agy over a local MCP bridge. */
   mcpBridge: boolean
+  /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
+  mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'
   /** Where the bridge publishes its MCP entry. `agy` 1.4+ only reads the global registry. */
   mcpConfigScope: 'global' | 'workspace' | 'both'
@@ -315,6 +319,18 @@ export interface PluginConfig {
    */
   showTranslateAction: boolean
   /**
+   * Show multi-agent Orchestration UI & orchestrator models/controls (default: true).
+   * Set false to hide the header 编排 button, right sidebar Orchestration tab,
+   * orchestrator model settings, and `gemini-pro-orchestrator*` picker entries (#258).
+   */
+  showOrchestration: boolean
+  /**
+   * Allow AGY's native subagent tools and header counter (default: true).
+   * Set false to prohibit native subagents (`invoke_subagent`, `define_subagent`,
+   * `manage_subagents`, `browser_subagent`) and hide the header subagent pill (#258).
+   */
+  nativeSubagents: boolean
+  /**
    * Show the union of models supported by every enabled pool account in the
    * picker (default: false = strict single-account isolation). Opt-in so a
    * multi-account user can pick a model owned by another account and let
@@ -435,7 +451,7 @@ export function defaultConfig(): PluginConfig {
      */
     parallelSameAccount: true,
     reapOrphanMcp: true,
-    respectExternalSignIn: false,
+    respectExternalSignIn: true,
     macFileAuthOnly: false,
     /**
      * Cross-session cap on concurrent agy request streams. 0 = UNLIMITED
@@ -460,6 +476,7 @@ export function defaultConfig(): PluginConfig {
     allowAuxiliary: true,
     compactionMaxChars: 800_000,
     workspaceRoot: '',
+    addDirs: [],
     fallbackModels: DEFAULT_FALLBACK_MODELS,
     hiddenModels: [],
     // Empty = no allow-list: every model the account supports stays visible.
@@ -470,6 +487,7 @@ export function defaultConfig(): PluginConfig {
     mediaMaxBytes: 10 * 1024 * 1024,
     mediaMaxImages: 8,
     mcpBridge: false,
+    mcpSchemaDoctor: true,
     mcpBridgeScope: 'all',
     mcpConfigScope: 'global',
     mcpConfigPath: '',
@@ -521,6 +539,8 @@ export function defaultConfig(): PluginConfig {
     translateMinIntervalMs: 3_000,
     showHeaderBadge: true,
     showTranslateAction: true,
+    showOrchestration: true,
+    nativeSubagents: true,
     poolWideCatalog: false,
     imageModel: '',
     imageEffort: 'medium',
