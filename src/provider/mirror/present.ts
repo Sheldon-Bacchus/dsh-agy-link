@@ -15,6 +15,7 @@ import type {
   ToolResultView,
 } from '@deepseek-ai/dsh-tools'
 import { isScheduleToolName } from '../../common/background-types.ts'
+import { formatMcpServerLabel } from '../../common/bridge-tools.ts'
 import { formatChecklistMarkdown, parseChecklistSteps, summarizeChecklist } from '../../common/checklist.ts'
 import { isMirrorToolNotFoundText, MIRROR_TOOL_RELOAD_NOTICE } from '../../common/mirror-error.ts'
 import { cleanToolOutput } from '../../common/tool-output.ts'
@@ -319,7 +320,8 @@ function presentFocusCall(input: Record<string, unknown>): ToolCallView {
 
 function presentDefaultCall(input: Record<string, unknown>, name: string, server: string | undefined): ToolCallView {
   const desc = pick(input, 'Description', 'description', 'toolAction', 'toolSummary')
-  const fallbackTitle = server ? `${server}: ${name}` : (name !== '' ? name : 'agy tool')
+  const displayServer = formatMcpServerLabel(server)
+  const fallbackTitle = displayServer ? `${displayServer}: ${name}` : (name !== '' ? name : 'agy tool')
   const view: GenericCallView = { card: 'generic', title: desc ?? fallbackTitle, rawInput: input }
   return view
 }

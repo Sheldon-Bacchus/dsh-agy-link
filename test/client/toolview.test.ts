@@ -290,7 +290,7 @@ test('mirrorCardModel: call_mcp_tool -> unwrap ops_glob into search card', () =>
   assert.equal(m.title, 'Search src/**/*.ts, !**/*.d.ts')
 })
 
-test('mirrorCardModel: call_mcp_tool -> unwrap generic MCP tool with server prefix', () => {
+test('mirrorCardModel: call_mcp_tool -> unwrap generic MCP tool with clean bridge title and foreign server prefix', () => {
   const m = mirrorCardModel(
     settled({
       args: {
@@ -309,7 +309,29 @@ test('mirrorCardModel: call_mcp_tool -> unwrap generic MCP tool with server pref
   assert.equal(m.kind, 'generic')
   assert.equal(m.tool, 'task_board_list')
   assert.equal(m.server, 'dsh-tools')
-  assert.equal(m.title, 'dsh-tools: task_board_list')
+  assert.equal(m.title, 'task_board_list')
+  assert.deepEqual(m.badges, [{ label: 'DSH', tone: 'accent' }])
+
+  const ext = mirrorCardModel(
+    settled({
+      args: {
+        run: 'r1',
+        step: 14,
+        tool: 'call_mcp_tool',
+        input: {
+          ServerName: 'github-mcp',
+          ToolName: 'list_issues',
+          Arguments: {},
+        },
+      },
+      content: ['[]'],
+    }),
+  )
+  assert.equal(ext.kind, 'generic')
+  assert.equal(ext.tool, 'list_issues')
+  assert.equal(ext.server, 'github-mcp')
+  assert.equal(ext.title, 'github-mcp: list_issues')
+  assert.equal(ext.badges, undefined)
 })
 
 test('mirrorCardModel: direct ops_bash tool classifies as terminal', () => {

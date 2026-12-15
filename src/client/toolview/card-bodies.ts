@@ -2,6 +2,7 @@
 // and one body renderer per card kind. Each helper returns the same DOM the
 // original single switch produced.
 
+import { formatMcpServerLabel } from '../../common/bridge-tools.ts';
 import { formatChecklistMarkdown } from '../../common/checklist.ts';
 import {
 	IconBrowseOutline16,
@@ -240,9 +241,10 @@ function genericCard(model: MirrorCardModel, t: Translate | undefined, inspectNo
 	const rawBody = model.output !== undefined && model.output !== ''
 		? trimTrailingBlankLines(model.output)
 		: (model.raw !== undefined && model.raw !== '' ? clip(model.raw, 4000) : tr(t, 'tv.noDetail', '(no detail)'));
+	const serverLabel = formatMcpServerLabel(model.server);
 	return cardShell([
 		IconCodeOutline16(13),
-		hx('span', { className: 'agy-tv-card-path' }, model.server ? `${model.server}: ${model.tool}` : (model.title || model.tool || 'Tool')),
+		hx('span', { className: 'agy-tv-card-path' }, serverLabel ? `${serverLabel}: ${model.tool}` : (model.title || model.tool || 'Tool')),
 	], hx(CopyButton, { text: copyText, t }), bodyWith(model, clip(rawBody, 16000)), inspectNode);
 }
 

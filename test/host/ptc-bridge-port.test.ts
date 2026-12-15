@@ -1,11 +1,19 @@
+import '../helpers/client-render.ts'
+import { React, renderToStaticMarkup } from '../helpers/client-render.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { formatMcpServerLabel, isDshBridgeServer } from '../../src/common/bridge-tools.ts'
+import { mirrorCardModel } from '../../src/client/toolview/card-model.ts'
+import { CardBody } from '../../src/client/toolview/card-bodies.ts'
+import { displayTitle } from '../../src/client/toolview/format.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { runSerializedPtc, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
 import { prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
 import { sortMcpToolsByPriority, toolPriorityTier } from '../../src/host/mcp-toolbox.ts'
 import { mountHostTools } from '../../src/host/plugin-wiring.ts'
+import { toolStepBrief } from '../../src/provider/mirror/brief.ts'
+import { presentMirrorCall } from '../../src/provider/mirror/present.ts'
 import { EventMapper } from '../../src/provider/mapper/event-mapper.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 
@@ -169,4 +177,44 @@ test('PTC port: BridgeSteps lease.drain(timeoutMs) waits for in-flight serialize
   await drainPromise
   assert.equal(drained, true)
   lease.close()
+})
+
+test('PTC port: session-hashed dsh-tools server ids are formatted cleanly in cards, badges, and step briefs', () => {
+  const srv = 'dsh-tools-56874-717c29bfb55d'
+  assert.equal(isDshBridgeServer(srv), true)
+  assert.equal(isDshBridgeServer('dsh-tools-14730'), true)
+  assert.equal(isDshBridgeServer('task-tracker'), false)
+  assert.equal(formatMcpServerLabel(srv), 'DSH')
+  assert.equal(formatMcpServerLabel('task-tracker'), 'task-tracker')
+
+  const pending = presentMirrorCall({
+    tool: 'call_mcp_tool',
+    input: { ServerName: srv, ToolName: 'sws_team_dispatch', Arguments: { task: 'x' } },
+  })
+  assert.equal(pending?.card, 'generic')
+  if (pending?.card === 'generic') assert.equal(pending.title, 'DSH: sws_team_dispatch')
+  assert.equal(toolStepBrief('call_mcp_tool', { ServerName: srv, ToolName: 'sws_team_dispatch', Arguments: {} }), 'DSH: sws_team_dispatch')
+  assert.equal(toolStepBrief('call_mcp_tool', { ServerName: 'my-service', ToolName: 'custom_query', Arguments: {} }), 'my-service: custom_query')
+
+  const card = mirrorCardModel({
+    type: 'tool-result',
+    callId: 'c-bridge',
+    toolName: 'agy_tool',
+    status: 'done',
+    call: {
+      name: 'agy_tool',
+      argsRaw: JSON.stringify({
+        run: 'r1',
+        step: 1,
+        tool: 'call_mcp_tool',
+        input: { ServerName: srv, ToolName: 'sws_team_dispatch', Arguments: {} },
+      }),
+    },
+    content: ['ok'],
+  } as never)
+  assert.deepEqual(card.badges, [{ label: 'DSH', tone: 'accent' }])
+  assert.equal(card.title, 'sws_team_dispatch')
+  assert.equal(displayTitle(card), 'sws_team_dispatch')
+  const html = renderToStaticMarkup((React as { createElement: (type: unknown, props?: unknown) => unknown }).createElement(CardBody, { model: card }))
+  assert.match(html, /<span class="agy-tv-card-path">DSH: sws_team_dispatch<\/span>/)
 })

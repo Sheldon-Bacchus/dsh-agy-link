@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.170-local.2 (2026-12-15)
+
+- **Fix(client,mirror):** Recognize session-hashed `dsh-tools-<port>-<hash>` server IDs in `bridgeBadge()` (`DSH` badge), omit the noisy `dsh-tools-<port>-<hash>:` prefix in generic tool card titles (`buildCardModel` / `displayTitle`), and format bridged server labels as `DSH: <tool>` in `presentDefaultCall`, `toolStepBrief`, and `genericCard` (`CardBody`).
+
 ## 0.6.170-local.1 (2026-12-15)
 
 - **Port(mcp-ptc,provider):** Unfold DSH 0.3 `mode: ptc` inner bindings via `selectBaseRoot(agent).bindings(agent, toolStep)` (excluding `run_code`), fall back to `selectBaseRoot(agent).bindings(agent)` in `setMirrorToolCheck()`, skip cutting `EventMapper` spans on `RUNNING` when `useCodeWrapper` is active, and drain in-flight PTC `/call` dispatches (up to 30s) on mid-turn span cuts to prevent `PTC_RUNTIME_CONFLICT` and orphan `agy_tool` nodes.
