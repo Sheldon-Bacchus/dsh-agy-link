@@ -2,7 +2,7 @@
 
 ## 范围与前提
 
-本版本以 `0.6.170-local.3`（提交 `44bd9e3`）为基线，保留原有 DSH 0.3 PTC 展开补丁；**不包含**后续的自动压缩、自动重置或全部原生工具硬禁补丁。以下设置属于 DSH profile，安装本包不会自动写入或覆盖它们。修改前请备份现有配置，保留现有列表中的其他条目。
+本版本以 `0.6.170-local.3`（提交 `44bd9e3`）为基线，保留原有 DSH 0.3 PTC 展开补丁；**不包含**后续的自动压缩、自动重置或全部原生工具硬禁补丁。本包内置的 `cordis.patch.yml` 已默认开启 `mcpBridge: true` 与 `mcpBridgeScope: 'all'`（仍可被环境变量 `DSH_AGY_MCP_BRIDGE*`、`runtime-overrides.json` 或 profile `cordis.patch.yml` 覆盖）；而 `@chsw/dsh-lazy-tools` 的 `eager` 列表属于独立插件配置，安装包不会自动改写其他插件的 profile 条目。修改前请备份现有配置，保留现有列表中的其他条目。
 
 在 DSH `0.3.0-rc.2`、AGY CLI `1.5.31`、`@chsw/dsh-lazy-tools` `1.9.1` 的一台环境中，新 Hydrogen 子会话实测通过 DSH MCP 调用 `read`、`pwsh`、`list_agents`；DSH 日志及界面均展示相应工具调用卡片和结果。这是该环境、该次测试的证据，不代表其他配置或全部工具已验证。
 

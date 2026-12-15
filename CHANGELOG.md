@@ -3,7 +3,8 @@
 ## 0.6.170-local.12 (2026-12-15)
 
 - **Stable baseline:** based on `0.6.170-local.3` (commit `44bd9e3`); does not include the local.5/local.6 auto-compaction or auto-reset changes, or the later all-native-tool hard-off patch.
-- **Configuration recipe:** document the separately configured `dsh-lazy-tools` eager `agy_tool` entry and `mcpBridgeScope: all` needed for the verified DSH tool-mirror setup. These profile settings are not applied by installing this package. See `docs/LOCAL-DSH-TOOL-BRIDGE.md`.
+- **Bundle defaults:** `cordis.patch.yml` now enables `mcpBridge: true` and `mcpBridgeScope: 'all'` at the bundle layer by default (overridable via `DSH_AGY_MCP_BRIDGE*`, `runtime-overrides.json`, or profile `cordis.patch.yml`).
+- **Profile recipe:** when `@chsw/dsh-lazy-tools` is enabled with `hideOthers: true` and `autoEager: false`, keep `agy_tool` in `dsh-lazy-tools`'s `eager` list in your DSH profile (not modified automatically by this package). See `docs/LOCAL-DSH-TOOL-BRIDGE.md`.
 - **Verification and limitation:** one fresh Hydrogen session called DSH `read`, `pwsh`, and `list_agents` and produced corresponding DSH tool events; its UI displayed the cards. This is not a guarantee that all tools work or that AGY-native tools are blocked before execution.
 
 ## 0.6.170-local.3 (2026-12-15)
