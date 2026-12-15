@@ -8,7 +8,7 @@ import { IconChevronDownOutline14, IconCodeOutline16, IconInspectOutline12 } fro
 import { AgyMirrorToolView } from './mirror-view.ts';
 import { hx } from './runtime.ts';
 import { useToggle } from './toggle.ts';
-import type { AgyToolViewProps, ToolBlock } from './types.ts';
+import type { AgyToolViewProps, ToolBlock, ToolResultBlock } from './types.ts';
 
 /** Extract the agy mirror cursor (and tool name) from a run_code program. */
 function parseAgyMirrorFromCode(argsRaw: string): { run: string; step: number; tool?: string } | null {
@@ -23,6 +23,32 @@ function parseAgyMirrorFromCode(argsRaw: string): { run: string; step: number; t
 		return { run: v.run, step: v.step, tool: tm?.[1] };
 	} catch { /* not a mirror program */ }
 	return null;
+}
+
+function parseMirrorLabel(description: string | undefined, tool: string | undefined): { server?: string; description?: string } {
+	if (description === undefined || description === '') return {};
+	if (tool !== undefined && tool !== '') {
+		const normalized = description.endsWith(` · ${tool}`) ? description.slice(0, -(` · ${tool}`).length) : description;
+		if (normalized === tool) return {};
+		if (normalized === `DSH: ${tool}`) return { server: 'dsh-tools' };
+		const sep = normalized.indexOf(': ');
+		if (sep > 0 && normalized.slice(sep + 2) === tool) {
+			return { server: normalized.slice(0, sep) };
+		}
+	}
+	return { description };
+}
+
+function mirrorSubCall(block: ToolBlock | undefined): ToolResultBlock | undefined {
+	if (block === undefined || !Array.isArray(block.subCalls)) return undefined;
+	for (const sub of block.subCalls) {
+		if (!sub || typeof sub !== 'object') continue;
+		const s = sub as { name?: unknown; call?: { name?: unknown } | null };
+		if (s.name === 'agy_tool' || s.call?.name === 'agy_tool') {
+			return sub as ToolResultBlock;
+		}
+	}
+	return undefined;
 }
 
 /** Project a run_code program into the fields the code card renders. */
@@ -138,8 +164,15 @@ export function AgyRunCodeToolView(props?: unknown): unknown {
 		const parsed = JSON.parse(raw) as { description?: unknown };
 		if (typeof parsed?.description === 'string' && parsed.description !== '') description = parsed.description;
 	} catch { /* ignore */ }
+	const label = parseMirrorLabel(description, mirror.tool);
+	const sub = mirrorSubCall(block);
+	const blockResult = block as ToolResultBlock | undefined;
+	const hasOwnContent = Array.isArray(blockResult?.content) && blockResult.content.length > 0;
+	const hasSubContent = Array.isArray(sub?.content) && sub.content.length > 0;
 	const synthetic = {
 		...block,
+		...(hasOwnContent ? {} : (hasSubContent ? { content: sub.content } : {})),
+		...(blockResult?.isError !== true && sub?.isError === true ? { isError: true, ...(sub.error !== undefined ? { error: sub.error } : {}) } : {}),
 		call: {
 			...((block as { call?: { name?: string; argsRaw?: string } } | undefined)?.call ?? {}),
 			name: 'agy_tool',
@@ -147,7 +180,8 @@ export function AgyRunCodeToolView(props?: unknown): unknown {
 				run: mirror.run,
 				step: mirror.step,
 				...(mirror.tool !== undefined ? { tool: mirror.tool } : {}),
-				...(description !== undefined ? { input: { description } } : {}),
+				...(label.server !== undefined ? { server: label.server } : {}),
+				...(label.description !== undefined ? { input: { description: label.description } } : {}),
 			}),
 		},
 	} as unknown as ToolBlock;

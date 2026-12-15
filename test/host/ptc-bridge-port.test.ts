@@ -7,6 +7,8 @@ import { formatMcpServerLabel, isDshBridgeServer } from '../../src/common/bridge
 import { mirrorCardModel } from '../../src/client/toolview/card-model.ts'
 import { CardBody } from '../../src/client/toolview/card-bodies.ts'
 import { displayTitle } from '../../src/client/toolview/format.ts'
+import { AgyMirrorToolView } from '../../src/client/toolview/mirror-view.ts'
+import { AgyRunCodeToolView } from '../../src/client/toolview/run-code-view.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { runSerializedPtc, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
 import { prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
@@ -14,6 +16,7 @@ import { sortMcpToolsByPriority, toolPriorityTier } from '../../src/host/mcp-too
 import { mountHostTools } from '../../src/host/plugin-wiring.ts'
 import { toolStepBrief } from '../../src/provider/mirror/brief.ts'
 import { presentMirrorCall } from '../../src/provider/mirror/present.ts'
+import { buildMirrorRunCode } from '../../src/provider/mirror/runcode.ts'
 import { EventMapper } from '../../src/provider/mapper/event-mapper.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 
@@ -217,4 +220,34 @@ test('PTC port: session-hashed dsh-tools server ids are formatted cleanly in car
   assert.equal(displayTitle(card), 'sws_team_dispatch')
   const html = renderToStaticMarkup((React as { createElement: (type: unknown, props?: unknown) => unknown }).createElement(CardBody, { model: card }))
   assert.match(html, /<span class="agy-tv-card-path">DSH: sws_team_dispatch<\/span>/)
+})
+
+test('PTC port: run_code mirror wrapper avoids duplicate tool names and hides redundant agy_tool cursor sub-call', () => {
+  const brief = toolStepBrief('call_mcp_tool', { ServerName: 'dsh-tools-50705-2c978e7b8ff8', ToolName: 'job_list', Arguments: {} })
+  assert.equal(brief, 'DSH: job_list')
+  const built = buildMirrorRunCode('r-ptc', 12, 'job_list', brief)
+  assert.equal(built.description, 'DSH: job_list')
+
+  const subCall = {
+    kind: 'tool-result',
+    call: { name: 'agy_tool', argsRaw: JSON.stringify({ run: 'r-ptc', step: 12 }) },
+    content: [{ type: 'text', text: '(no background jobs)' }],
+    isError: false,
+  }
+  const createEl = (React as { createElement: (type: unknown, props?: unknown) => unknown }).createElement
+  const subHtml = renderToStaticMarkup(createEl(AgyMirrorToolView, { callId: 'sub-1', toolName: 'agy_tool', block: subCall }))
+  assert.equal(subHtml, '', 'inner bare {run,step} agy_tool sub-call should be suppressed')
+
+  const outerBlock = {
+    kind: 'tool-result',
+    call: { name: 'run_code', argsRaw: JSON.stringify(built) },
+    content: [],
+    isError: false,
+    subCalls: [subCall],
+  }
+  const outerHtml = renderToStaticMarkup(createEl(AgyRunCodeToolView, { callId: 'outer-1', toolName: 'run_code', block: outerBlock }))
+  assert.match(outerHtml, /<span class="agy-tv-title">job_list<\/span>/)
+  assert.doesNotMatch(outerHtml, /agy-tv-summary/, 'must not duplicate job_list in summary when summary equals title')
+  assert.match(outerHtml, /DSH/)
+  assert.match(outerHtml, /\(no background jobs\)/, 'forwards settled subCall output to outer card preview')
 })

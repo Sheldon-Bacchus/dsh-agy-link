@@ -16,9 +16,10 @@ export function buildMirrorRunCode(
   brief?: string,
 ): { code: string; description: string } {
   const invocation = JSON.stringify({ run: runId, step: eventIndex })
-  const label = brief !== undefined && brief !== ''
-    ? brief
-    : toolName
+  const description =
+    brief === undefined || brief === ''
+      ? toolName
+      : (brief === toolName || brief.endsWith(': ' + toolName) ? brief : brief + ' · ' + toolName)
   return {
     code:
       '// dsh-agy-link mirror: replay recorded agy tool step ' +
@@ -29,9 +30,9 @@ export function buildMirrorRunCode(
       "await tools['agy_tool'](" +
       invocation +
       ')',
-    // Keep the wire tool name visible but surface a human preview first so
-    // Code Mode rows are not a wall of "replay agy tool step N".
-    description: brief !== undefined && brief !== '' ? brief + ' · ' + toolName : toolName,
+    // Keep the wire tool name visible without repeating it when `brief`
+    // already ends with it (e.g. `DSH: job_list` or `job_list`).
+    description,
   }
 }
 
