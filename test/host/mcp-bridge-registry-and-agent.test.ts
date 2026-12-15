@@ -542,7 +542,7 @@ test('host-only filters the live step catalog, direct dispatch and PTC inner too
   assert.equal((await call('bash')).status, 403)
   assert.equal((await call('send_message')).status, 200)
   scope = 'all'
-  assert.deepEqual(await list(), names.filter(n => n !== 'agy_ask'))
+  assert.deepEqual(await list(), ['read', 'send_message', 'bash', 'terminal_open', 'run_command', 'read_ticket'])
   scope = 'host-only'
   allowlist = 'run_code,send_message,read_ticket,bash'
   lease.close()

@@ -354,7 +354,10 @@ export class AgyAdapter extends LlmAdapter {
       const rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
       yield* noticeBlock.close()
       yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, plan.compactionNotice, false, sessionKey, noticeBlock.nextBlockIndex)
-      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
+      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) {
+        lease?.hold?.(rec.whenSettled())
+        if (isCodeMode) await lease?.drain?.(30_000)
+      }
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)
     }

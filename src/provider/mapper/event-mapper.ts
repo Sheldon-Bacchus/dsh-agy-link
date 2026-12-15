@@ -417,7 +417,7 @@ export class EventMapper {
           ev.state === 'ERROR' ||
           ev.state === 'CANCELED' ||
           ev.state === 'CANCELLED' ||
-          ev.state === 'RUNNING' ||
+          (ev.state === 'RUNNING' && this.opts.useCodeWrapper !== true) ||
           (ev.state === undefined && (ev.tool.output !== undefined || ev.tool.error !== undefined))
         if (!isCompleted) {
           // While a step is ACTIVE the turn shows no content of its own. It used
