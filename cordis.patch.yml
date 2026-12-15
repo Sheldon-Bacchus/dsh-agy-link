@@ -13,3 +13,5 @@
         workspaceRoot: !!js "process.env.DSH_AGY_WORKSPACE_ROOT ?? ''"
         defaultModel: !!js "process.env.DSH_AGY_DEFAULT_MODEL ?? ''"
         defaultEffort: !!js "process.env.DSH_AGY_DEFAULT_EFFORT ?? ''"
+        mcpBridge: !!js "process.env.DSH_AGY_MCP_BRIDGE ?? 'true'"
+        mcpBridgeScope: !!js "process.env.DSH_AGY_MCP_BRIDGE_SCOPE ?? 'all'"

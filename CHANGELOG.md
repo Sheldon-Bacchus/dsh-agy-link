@@ -1,14 +1,6 @@
 # Changelog
 
-## 0.6.170-local.3 (2026-12-15)
-
-- **Fix(client,mirror):** Avoid duplicating `<tool>` in `buildMirrorRunCode` descriptions (`DSH: job_list` instead of `DSH: job_list · job_list`), preserve `DSH` badge + sub-call output in `AgyRunCodeToolView`, skip duplicate `summary` when it matches `title` in `AgyMirrorToolView`, and suppress the redundant inner bare `{ run, step }` `agy_tool` sub-call row inside `run_code` wrappers.
-
-## 0.6.170-local.2 (2026-12-15)
-
-- **Fix(client,mirror):** Recognize session-hashed `dsh-tools-<port>-<hash>` server IDs in `bridgeBadge()` (`DSH` badge), omit the noisy `dsh-tools-<port>-<hash>:` prefix in generic tool card titles (`buildCardModel` / `displayTitle`), and format bridged server labels as `DSH: <tool>` in `presentDefaultCall`, `toolStepBrief`, and `genericCard` (`CardBody`).
-
-## 0.6.170-local.1 (2026-12-15)
+## 0.6.171 (2026-12-15)
 
 ### English
 
