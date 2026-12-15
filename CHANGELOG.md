@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.6.171 (2026-12-15)
+## 0.6.170-local.2 (2026-12-15)
+
+- **Fix(client,mirror):** Recognize session-hashed `dsh-tools-<port>-<hash>` server IDs in `bridgeBadge()` (`DSH` badge), omit the noisy `dsh-tools-<port>-<hash>:` prefix in generic tool card titles (`buildCardModel` / `displayTitle`), and format bridged server labels as `DSH: <tool>` in `presentDefaultCall`, `toolStepBrief`, and `genericCard` (`CardBody`).
+
+## 0.6.170-local.1 (2026-12-15)
 
 ### English
 

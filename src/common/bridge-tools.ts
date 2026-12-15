@@ -15,6 +15,19 @@ const BASIC_TOOLS = new Set([
 
 export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set(['agy_ask', 'agy_tool', 'agy_image'])
 
+const DSH_BRIDGE_SERVER_RE = /^dsh(?:-tools)?(?:-\d+(?:-[a-f0-9]+)?)?$/i
+
+/** True when `server` identifies this plugin's reverse MCP bridge (`dsh-tools-<port>[-<hash>]`). */
+export function isDshBridgeServer(server: string | undefined): boolean {
+  return server !== undefined && DSH_BRIDGE_SERVER_RE.test(server)
+}
+
+/** Human-friendly server label for tool cards and step briefs (hides bridge port/session hash). */
+export function formatMcpServerLabel(server: string | undefined): string | undefined {
+  if (server === undefined || server === '') return undefined
+  return isDshBridgeServer(server) ? 'DSH' : server
+}
+
 export function bridgeAllows(scope: Scope, allowlist: string): (name: string) => boolean {
   const allowed = new Set(allowlist.split(',').map(s => s.trim()).filter(Boolean))
   return name => !INTERNAL_TOOL_NAMES.has(name) && (scope === 'all' || !BASIC_TOOLS.has(name)) &&

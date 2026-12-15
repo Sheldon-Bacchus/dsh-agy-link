@@ -3,6 +3,7 @@
 //
 // MOVED VERBATIM from src/host/mirror-tool.ts (Phase 5h).
 import { isScheduleToolName } from '../../common/background-types.ts'
+import { formatMcpServerLabel } from '../../common/bridge-tools.ts'
 import { parseChecklistSteps, summarizeChecklist } from '../../common/checklist.ts'
 import { unwrapMcpTool } from './args.ts'
 
@@ -89,5 +90,6 @@ export function toolStepBrief(toolName: string, args: unknown, server?: string):
     const focus = pickStr('focus', 'Focus', 'title', 'Title')
     return focus !== '' ? 'focus: ' + focus.slice(0, 80) : 'update focus'
   }
-  return effServer ? effServer + ': ' + effTool : effTool
+  const displayServer = formatMcpServerLabel(effServer)
+  return displayServer ? displayServer + ': ' + effTool : effTool
 }

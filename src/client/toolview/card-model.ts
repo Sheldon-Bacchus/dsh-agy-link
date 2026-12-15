@@ -1,5 +1,6 @@
 // Map an agy_tool mirror step onto the card model the renderers consume.
 
+import { isDshBridgeServer } from '../../common/bridge-tools.ts';
 import { cleanToolOutput } from '../../common/tool-output.ts';
 import { isImageFile } from '../images.ts';
 import { extractImagePathsFromText, mirrorInfo, num, parsedArgsRaw, pick, resultText } from './args.ts';
@@ -52,6 +53,12 @@ function parseCardQuestions(raw: unknown): Array<{ question?: string; options?: 
 		});
 }
 const IMAGE_TOOLS = new Set(['generate_image', 'create_image', 'render_image']);
+
+function genericCardTitle(server: string | undefined, tool: string, desc: string | undefined): string {
+	if (desc !== undefined) return desc;
+	if (server && !isDshBridgeServer(server)) return `${server}: ${tool}`;
+	return tool !== '' ? tool : 'agy_tool';
+}
 
 function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
 	const info = mirrorInfo(block);
@@ -183,20 +190,19 @@ function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, ho
 		const path = pick(input, 'TargetFile', 'target_file', 'path', 'file_path', 'Path', 'FilePath', 'AbsolutePath') ?? '';
 		return { kind: 'delete', tool, server: info.server, title: desc ?? 'Delete ' + path, output: out };
 	}
-	const defaultTitle = info.server ? `${info.server}: ${tool}` : (tool !== '' ? tool : 'agy_tool');
-	const title = desc ?? defaultTitle;
+	const title = genericCardTitle(info.server, tool, desc);
 	return { kind: 'generic', tool, server: info.server, title, output: out, raw: parsedArgsRaw(block) };
 }
 
 /**
  * The reverse MCP bridge registers DSH's own tools inside agy as
- * `mcp_dsh-tools-<port>_<tool>`. Once unwrapped they are ordinary names
+ * `mcp_dsh-tools-<port>[-<hash>]_<tool>`. Once unwrapped they are ordinary names
  * (`pwsh`, `read`, `edit`), so the card needs to SAY where the tool came from —
  * otherwise a DSH `pwsh` call is indistinguishable from agy's own
  * `run_command`, and the same run mixes two different execution engines.
  */
 function bridgeBadge(server: string | undefined): readonly { label: string; tone: 'accent' }[] | undefined {
-	return server !== undefined && /^dsh(-tools)?(-\d+)?$/.test(server) ? [{ label: 'DSH', tone: 'accent' }] : undefined;
+	return isDshBridgeServer(server) ? [{ label: 'DSH', tone: 'accent' }] : undefined;
 }
 
 /**

@@ -1,5 +1,6 @@
 // Presentation helpers: paths, clipping, previews, titles and diff stats.
 
+import { isDshBridgeServer } from '../../common/bridge-tools.ts';
 import { summarizeChecklist } from '../../common/checklist.ts';
 import { fillTemplate, translateOr } from '../i18n-bridge.ts';
 import type { MirrorCardModel } from './types.ts';
@@ -97,6 +98,7 @@ export function displayTitle(model: MirrorCardModel, t?: Translate): string {
 			return tr(t, 'tv.focus', 'Focus');
 		default:
 			if (model.tool && model.tool !== 'agy_tool') {
+				if (isDshBridgeServer(model.server)) return model.tool;
 				return model.server ? `${model.server}: ${model.tool}` : model.tool.replace(/_/g, ' ');
 			}
 			return tr(t, 'tv.tool', 'Tool');
