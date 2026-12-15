@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.170-local.12 (2026-12-15)
+
+- **Stable baseline:** based on `0.6.170-local.3` (commit `44bd9e3`); does not include the local.5/local.6 auto-compaction or auto-reset changes, or the later all-native-tool hard-off patch.
+- **Configuration recipe:** document the separately configured `dsh-lazy-tools` eager `agy_tool` entry and `mcpBridgeScope: all` needed for the verified DSH tool-mirror setup. These profile settings are not applied by installing this package. See `docs/LOCAL-DSH-TOOL-BRIDGE.md`.
+- **Verification and limitation:** one fresh Hydrogen session called DSH `read`, `pwsh`, and `list_agents` and produced corresponding DSH tool events; its UI displayed the cards. This is not a guarantee that all tools work or that AGY-native tools are blocked before execution.
+
 ## 0.6.170-local.3 (2026-12-15)
 
 - **Fix(client,mirror):** Avoid duplicating `<tool>` in `buildMirrorRunCode` descriptions (`DSH: job_list` instead of `DSH: job_list · job_list`), preserve `DSH` badge + sub-call output in `AgyRunCodeToolView`, skip duplicate `summary` when it matches `title` in `AgyMirrorToolView`, and suppress the redundant inner bare `{ run, step }` `agy_tool` sub-call row inside `run_code` wrappers.

@@ -27,6 +27,8 @@
 
 # 中文
 
+> 本地稳定配置说明：[DSH 工具桥与轨迹](./docs/LOCAL-DSH-TOOL-BRIDGE.md)。该方案需要额外配置 DSH profile，安装本包不会自动修改 profile。
+
 把 **Google Antigravity 模型接入 DeepSeek Harness（DSH）** —— 支持**按模型族独立路由的多账号智能池化**、**CLI 优先官方多 Bucket 配额监控（5 小时滚动 + 7 天周额度）**、**短进程 `-p` 与持久化 `agy acp` 双传输模式**、**浏览器免粘贴一键登录**、**对话内生图（`agy_image` / `/agy image` / `dsh-agy-image`）**、**多模态附件与 Generative UI 内嵌渲染**，以及**多账号定制生态白名单同步**。由官方未修改的 `agy` CLI 驱动，完整支持流式输出、思考折叠、原生工具卡片与 1M 物理上下文精确计量。
 
 <p align="center">
