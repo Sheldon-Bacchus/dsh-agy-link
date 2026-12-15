@@ -15,6 +15,7 @@ import {
   formatMcpToolNames,
   isDefaultEagerMcpTool,
   logMcpDiagnostic,
+  sortMcpToolsByPriority,
 } from './mcp-toolbox.ts'
 
 export interface McpToolDef {
@@ -476,6 +477,8 @@ export function prepareMcpTools(
       ? deferMcpTool(tool)
       : tool)
   }
+
+  prepared = sortMcpToolsByPriority(prepared, pinned, AGY_ALWAYS_LOAD_KEY)
 
   const keptNames = new Set(prepared.map(nameOf))
   const snapshot: McpToolReport = {

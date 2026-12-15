@@ -19,6 +19,8 @@ export interface PtcStepLike {
 export interface PtcToolsServiceView {
   schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
   getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+  selectBaseRoot?(scope?: unknown): { bindings?(scope?: unknown, toolStep?: unknown): PtcStepSchemas } | undefined
+  get?(name: string, scope?: unknown): unknown
 }
 
 /** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
@@ -50,12 +52,28 @@ export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
 }
 
-/** Only legacy toolSet hosts apply the bridge's denylist to the program's SDK bindings. */
+function ptcBaseBindings(step: PtcStepLike, svc: PtcToolsServiceView | undefined): PtcStepSchemas | undefined {
+  if (!isPtcCollapsedSchemas(step.schemas) || !svc?.selectBaseRoot) return undefined
+  try {
+    const root = svc.selectBaseRoot(step.agent)
+    if (root && typeof root.bindings === 'function') {
+      const bindings = root.bindings(step.agent, step.toolStep)
+      if (Array.isArray(bindings)) return bindings.filter(tool => tool.name !== 'run_code')
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+/** Unfold collapsed PTC step bindings when available, else project registry/legacy entries. */
 export function resolveStepSchemas(
   step: PtcStepLike | undefined,
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
+  const ptcBindings = ptcBaseBindings(step, svc)
+  if (ptcBindings !== undefined) return ptcBindings
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }
@@ -136,7 +154,6 @@ export async function runSerializedPtc<T>(
     if (acquired && ptcQueues.get(key) === nextTail) ptcQueues.delete(key)
   }
 }
-
 /**
  * Wait (bounded) for the serialized PTC chain of `owner` to settle.
  *

@@ -64,7 +64,10 @@ export async function* tryResumeContinuation(opts: {
       false,
       opts.sessionKey,
     )
-    if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(rec.whenSettled())
+    if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) {
+      opts.lease?.hold?.(rec.whenSettled())
+      if (opts.isCodeMode) await opts.lease?.drain?.(30_000)
+    }
     return true
   }
   if (rec !== undefined) {
@@ -154,7 +157,10 @@ export async function* acquireSessionOwnership(opts: {
       opts.lease?.resume()
       yield* opts.noticeBlock.close()
       yield* driveSpanImpl(opts.deps, liveRun, rescueFrom, opts.mirrorTools && opts.hasToolSupport, opts.isCodeMode, opts.goalContext, opts.bridgeTools, opts.signal, undefined, false, opts.sessionKey, opts.noticeBlock.nextBlockIndex)
-      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(liveRun.whenSettled())
+      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) {
+        opts.lease?.hold?.(liveRun.whenSettled())
+        if (opts.isCodeMode) await opts.lease?.drain?.(30_000)
+      }
       return { handled: true }
     }
     throw new LlmError(

@@ -202,9 +202,9 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
       _meta: { 'antigravity/alwaysLoad': false } }
     const eagerNative = { ...external, name: 'mcp__projected__local', dshName: 'grep' }
     const prepared = prepareMcpTools([external, eagerExternal, lazyNative, eagerNative], undefined, 0, undefined, true)
-    assert.deepEqual(prepared, [external, eagerExternal, lazyNative, {
+    assert.deepEqual(prepared, [eagerExternal, {
       ...eagerNative, _meta: { ...AGY_ALWAYS_LOAD_META, ...eagerNative._meta },
-    }])
+    }, lazyNative, external])
     const [capped] = prepareMcpTools([eagerExternal], AGY_MCP_SAFE_TOKEN_BUDGET, estimateToolWireBytes(eagerExternal) - 1, undefined, true)
     assert.deepEqual(capped, { ...eagerExternal, _meta: external._meta })
   })
