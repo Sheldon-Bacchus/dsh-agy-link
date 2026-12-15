@@ -59,6 +59,29 @@ function useSeat(run: string, step: number): ReturnType<typeof toolSeatFor> {
 	return toolSeatFor(run, step);
 }
 
+function isBareCursorSubCall(args: Record<string, unknown> | null): boolean {
+	return args !== null
+		&& typeof args.run === 'string'
+		&& typeof args.step === 'number'
+		&& typeof args.tool !== 'string'
+		&& args.input === undefined;
+}
+
+function renderSeatBadge(seat: ReturnType<typeof toolSeatFor>): unknown {
+	if (seat === undefined || seat.seat === 'unknown') return null;
+	const color = seat.seat === 'planner' ? '#8b5cf6' : '#10b981';
+	return hx('span', {
+		className: 'agy-tv-seat',
+		title: (seat.seat === 'planner' ? 'planner' : 'executor') + (seat.model !== undefined ? ' · ' + seat.model : ''),
+		style: {
+			display: 'inline-flex', alignItems: 'center', height: '15px', padding: '0 5px',
+			borderRadius: '7px', fontSize: '9.5px', fontWeight: 700, lineHeight: '15px',
+			letterSpacing: '0.02em', flexShrink: 0, color, border: '1px solid ' + color,
+			opacity: 0.9, whiteSpace: 'nowrap',
+		},
+	}, seat.seat === 'planner' ? 'PLN' : 'EXE');
+}
+
 export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	const h = hx;
 	const { block, cwd, home, openFile, inspect, t, callId } = props;
@@ -72,45 +95,18 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	const cardKey = callId ? `call:${callId}` : `${model.kind}:${model.tool ?? ''}:${model.title}:${model.path ?? model.command ?? ''}`;
 	const defaultOpen = model.kind === 'checklist' || (model.kind === 'question' && !model.output);
 	const [open, setOpen] = useToggle(defaultOpen, cardKey);
-	// Orchestrator sessions run two seats; the host attributes each step to the
-	// model that drove it, and the badge says which one this card belongs to.
 	// Hooks MUST run unconditionally before any early return (Rules of Hooks).
 	const args = parseArgs(block);
-	const suppressChecklist = baseModel.kind === 'checklist' && !err;
-	const seatRun = !suppressChecklist && typeof args?.run === 'string' ? args.run : '';
-	const seatStep = !suppressChecklist && typeof args?.step === 'number' ? args.step : -1;
-	const seat = useSeat(seatRun, seatStep);
-	if (suppressChecklist) {
-		return null;
-	}
+	const suppressRow = !err && (baseModel.kind === 'checklist' || isBareCursorSubCall(args));
+	const seat = useSeat(!suppressRow && typeof args?.run === 'string' ? args.run : '', !suppressRow && typeof args?.step === 'number' ? args.step : -1);
+	if (suppressRow) return null;
 	const state: 'ok' | 'err' | 'run' = !settle ? 'run' : err ? 'err' : 'ok';
 	const title = displayTitle(model, t);
 	const summary = displaySummary(model, cwd, home, t);
 	const stat = diffStat(model);
 	const preview = !open && model.kind !== 'diff' ? previewLine(model, cwd, home) : undefined;
 	const hasFileLink = (model.kind === 'diff' || model.kind === 'read') && model.path && openFile !== undefined;
-	const seatBadge = seat === undefined || seat.seat === 'unknown'
-		? null
-		: h('span', {
-			className: 'agy-tv-seat',
-			title: (seat.seat === 'planner' ? 'planner' : 'executor') + (seat.model !== undefined ? ' · ' + seat.model : ''),
-			style: {
-				display: 'inline-flex',
-				alignItems: 'center',
-				height: '15px',
-				padding: '0 5px',
-				borderRadius: '7px',
-				fontSize: '9.5px',
-				fontWeight: 700,
-				lineHeight: '15px',
-				letterSpacing: '0.02em',
-				flexShrink: 0,
-				color: seat.seat === 'planner' ? '#8b5cf6' : '#10b981',
-				border: '1px solid ' + (seat.seat === 'planner' ? '#8b5cf6' : '#10b981'),
-				opacity: 0.9,
-				whiteSpace: 'nowrap',
-			},
-		}, seat.seat === 'planner' ? 'PLN' : 'EXE');
+	const seatBadge = renderSeatBadge(seat);
 
 	const onFileClick = (e: { stopPropagation: () => void }) => {
 		e.stopPropagation();
@@ -139,6 +135,7 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 			title: summary,
 		}, summary);
 
+	const showSummary = summary !== '' && summary !== title;
 	const header = h('div', {
 		className: 'agy-tv-row',
 		role: 'button',
@@ -161,8 +158,10 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	},
 		leading,
 		h('span', { className: 'agy-tv-title' }, title),
-		h('span', { className: 'agy-tv-sep', 'aria-hidden': true }),
-		summaryNode,
+		...(showSummary ? [
+			h('span', { key: 'sep', className: 'agy-tv-sep', 'aria-hidden': true }),
+			summaryNode,
+		] : []),
 		...(stat !== null ? [h('span', { key: 'stat', className: 'agy-tv-diff-stat' }, stat)] : []),
 		...badgeNodes(model.badges),
 		...(seatBadge !== null ? [h('span', { key: 'seat', style: { marginLeft: 'auto', display: 'inline-flex' } }, seatBadge)] : []),
