@@ -156,10 +156,16 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
       await withBridgeStdio(bridge, routeToken, async rpc => {
         await rpc('initialize')
         const uncapped = (await rpc('tools/list')).result?.tools ?? []
-        assert.deepEqual(uncapped.map(t => t.name), schemas.map(t => t.name))
+        const expectedOrder = [
+          'read', 'run_code', 'send_message',
+          'bash', 'write',
+          ...schemas.slice(5).map(t => t.name),
+        ]
+        assert.deepEqual(uncapped.map(t => t.name), expectedOrder)
         const eager = uncapped.filter(alwaysLoad)
         assert.deepEqual(eager.map(t => t.name), ['read', 'run_code', 'send_message'])
-        assert.deepEqual(uncapped.map(t => t.inputSchema), schemas.map(s => s.parameters))
+        const schemaByName = new Map(schemas.map(s => [s.name, s.parameters]))
+        assert.deepEqual(uncapped.map(t => t.inputSchema), expectedOrder.map(n => schemaByName.get(n)))
         assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_EAGER_TOKEN_BUDGET)
         const brief = uncapped.find(t => t.name === 'update_team_brief')!
         assert.equal(brief.description, 'Update the team brief')
@@ -172,7 +178,7 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
 
         cap = 600
         const capped = (await rpc('tools/list')).result?.tools ?? []
-        assert.deepEqual(capped.map(t => t.name), schemas.map(t => t.name))
+        assert.deepEqual(capped.map(t => t.name), ['read', 'send_message', 'run_code', 'bash', 'write', ...schemas.slice(5).map(t => t.name)])
         assert.equal(capped.find((t) => t.name === 'read')?._meta?.['antigravity/alwaysLoad'], true)
         assert.equal(capped.find((t) => t.name === 'run_code')?._meta?.['antigravity/alwaysLoad'], undefined)
       })
@@ -289,14 +295,16 @@ it('keeps native preload bytes stable as a large external MCP catalog changes', 
   await withBridgeStdio(bridge, '', async rpc => {
     const list = async () => (await rpc('tools/list')).result!.tools!
     const baseline = await list()
-    assert.deepEqual(baseline.map(tool => tool.name), native.map(tool => tool.name))
-    assert.deepEqual(baseline.map(tool => tool.inputSchema), native.map(tool => tool.parameters))
+    const prioritizedNative = ['send_message', 'tool_search', 'update_team_charter', 'team_schedule_create']
+    const nativeByName = new Map(native.map(t => [t.name, t.parameters]))
+    assert.deepEqual(baseline.map(tool => tool.name), prioritizedNative)
+    assert.deepEqual(baseline.map(tool => tool.inputSchema), prioritizedNative.map(n => nativeByName.get(n)))
     assert.deepEqual(baseline.filter(alwaysLoad).map(t => t.name), ['send_message', 'tool_search'])
     const preloadBytes = Buffer.from(JSON.stringify(baseline.filter(alwaysLoad)))
 
     schemas = [native[0]!, ...external.slice(0, 75), ...native.slice(1), ...external.slice(75)]
     const mixed = await list()
-    assert.deepEqual(mixed.map(tool => tool.name), schemas.map(tool => tool.name))
+    assert.deepEqual(mixed.map(tool => tool.name), [...prioritizedNative, ...external.map(t => t.name)])
     assert.ok(preloadBytes.equals(Buffer.from(JSON.stringify(mixed.filter(alwaysLoad)))), 'preload bytes after adding external tools')
     const externalByName = new Map(mixed.map(tool => [tool.name, tool]))
     for (const tool of external) {
@@ -351,9 +359,9 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
     const capped = await list()
     assert.equal(capped.status, 200)
     const { tools: kept } = await capped.json() as { tools: McpToolDef[] }
-    assert.deepEqual(kept.map(tool => tool.dshName), legacyCatalog.map(tool => tool.name))
+    assert.deepEqual(kept.map(tool => tool.dshName), ['read', 'mcp__ext__small', 'mcp__ext__oversized'])
     assert.deepEqual(kept.filter(alwaysLoad).map(tool => tool.dshName), ['read', 'mcp__ext__small'])
-    assert.deepEqual(kept[0]?.inputSchema, legacyCatalog[0]?.parameters)
+    assert.deepEqual(kept.find(tool => tool.dshName === 'mcp__ext__oversized')?.inputSchema, legacyCatalog[0]?.parameters)
   }
 
   cap = 0
@@ -413,10 +421,13 @@ it('cold start skips unbound routes and shares the version probe across first to
   for (const [i, response] of responses.entries()) {
     assert.equal(response.status, 200)
     const { tools, epoch } = await response.json() as { tools: McpToolDef[]; epoch: number }
-    assert.deepEqual(tools.map(tool => tool.dshName), (i === 0 ? replacement : expected).map(tool => tool.name))
+    const expectedNames = i === 0
+      ? ['send_message', 'new_step_tool', ...expected.slice(1).map(tool => tool.name)]
+      : expected.map(tool => tool.name)
+    assert.deepEqual(tools.map(tool => tool.dshName), expectedNames)
     assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), ['send_message'])
     assert.equal(epoch, i === 0 ? 1 : 0)
-    assert.deepEqual(tools[150]!.inputSchema, expected[150]!.parameters)
+    assert.deepEqual(tools.find(tool => tool.dshName === 'mcp__ext__tool_149')?.inputSchema, expected[150]!.parameters)
   }
 })
 
@@ -507,9 +518,11 @@ for (const [mode, entryNames] of [
       const res = await fetch(bridge.url + '/tools', { headers })
       assert.equal(res.status, 200)
       const { tools } = await res.json() as { tools: McpToolDef[] }
-      assert.deepEqual(tools.map(tool => tool.dshName), schemas.map(tool => tool.name))
-      assert.deepEqual(tools.map(tool => tool.inputSchema), schemas.map(tool => tool.parameters))
-      assert.deepEqual(tools.map(tool => tool.description), schemas.map(tool => tool.description))
+      const byName = new Map(schemas.map(tool => [tool.name, tool]))
+      const expectedPriority = [...entryNames, ...(schemas.some(t => t.name === 'grep') ? ['grep'] : []), 'write', external.name]
+      assert.deepEqual(tools.map(tool => tool.dshName), expectedPriority)
+      assert.deepEqual(tools.map(tool => tool.inputSchema), expectedPriority.map(n => byName.get(n)!.parameters))
+      assert.deepEqual(tools.map(tool => tool.description), expectedPriority.map(n => byName.get(n)!.description))
       assert.ok(estimateMcpToolsTokens(tools.filter(alwaysLoad)) <= AGY_MCP_EAGER_TOKEN_BUDGET)
       return tools
     }

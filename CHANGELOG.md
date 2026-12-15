@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.170-local.1 (2026-12-15)
+
+- **Port(mcp-ptc,provider):** Unfold DSH 0.3 `mode: ptc` inner bindings via `selectBaseRoot(agent).bindings(agent, toolStep)` (excluding `run_code`), fall back to `selectBaseRoot(agent).bindings(agent)` in `setMirrorToolCheck()`, skip cutting `EventMapper` spans on `RUNNING` when `useCodeWrapper` is active, and drain in-flight PTC `/call` dispatches (up to 30s) on mid-turn span cuts to prevent `PTC_RUNTIME_CONFLICT` and orphan `agy_tool` nodes.
+- **Port(mcp-schema,mcp-toolbox):** Stably sort prepared reverse-MCP tools by priority tier (`alwaysLoad` → explicit eager pins → core/Team/SWS/Subagent/timeline/mcp_connector tools → other local tools → long-tail `mcp__*` / knowledge tools) so AGY's 100-tool per-server cap never drops core tools.
+
 ## 0.6.170 (2026-12-15)
 
 ### English

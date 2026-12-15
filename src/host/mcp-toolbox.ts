@@ -217,6 +217,32 @@ export function createMcpToolBudget(
   }
 }
 
+const EXTRA_PRIORITY_MCP_TOOL_RE = /^(?:apply_patch|spawn_teammate|list_subagent_models|save_token_expand|toolbox|agy_image|memory_semantic_search|exit_plan_mode|enter_plan_mode)$/
+const PRIORITY_MCP_PREFIX_RE = /^(?:timeline_|mcp_connector_)/
+const LONG_TAIL_MCP_PREFIX_RE = /^(?:mcp__|pageindex-local__|wiki-local__|rcsb__|biomcp__)/
+
+/** Rank tools so AGY's per-server cap drops long-tail external tools before core host tools. */
+export function toolPriorityTier(
+  tool: ToolLike,
+  pinned: ReadonlySet<string> = new Set(),
+  alwaysLoadKey = 'antigravity/alwaysLoad',
+): number {
+  const key = toolKey(tool)
+  if (tool._meta?.[alwaysLoadKey] === true) return 4
+  if (pinned.has(key)) return 3
+  if (isCoreMcpTool(tool) || isEssentialMcpTool(tool) || EXTRA_PRIORITY_MCP_TOOL_RE.test(key) || PRIORITY_MCP_PREFIX_RE.test(key)) return 2
+  return LONG_TAIL_MCP_PREFIX_RE.test(key) ? 0 : 1
+}
+
+/** Stably order prepared tools by priority tier (highest first). */
+export function sortMcpToolsByPriority<T extends ToolLike>(
+  tools: readonly T[],
+  pinned: ReadonlySet<string> = new Set(),
+  alwaysLoadKey = 'antigravity/alwaysLoad',
+): T[] {
+  return [...tools].sort((a, b) => toolPriorityTier(b, pinned, alwaysLoadKey) - toolPriorityTier(a, pinned, alwaysLoadKey))
+}
+
 /** Select complete eager declarations within budget, mode entries and essentials first. */
 export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number, pinned: ReadonlySet<string> = new Set()): T[] {
   const prioritized = [...tools].sort((a, b) => eagerPriority(b, pinned) - eagerPriority(a, pinned))

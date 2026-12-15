@@ -50,8 +50,8 @@ test('resolveSpawnCwd distinguishes absent from invalid and preserves trailing-s
     assert.deepEqual(resolveSpawnCwd('   ', '  '), { ok: true, cwd: undefined })
 
     // Exact trailing-space directory preserved (canonicalized); accidental extra space falls back on ENOENT
-    assert.deepEqual(resolveSpawnCwd(trailingSpaceDir, normalDir), { ok: true, cwd: realpathSync(trailingSpaceDir) })
-    assert.deepEqual(resolveSpawnCwd(`${normalDir} `, undefined), { ok: true, cwd: realpathSync(normalDir) })
+    assert.deepEqual(resolveSpawnCwd(trailingSpaceDir, normalDir), { ok: true, cwd: realpathSync.native(trailingSpaceDir) })
+    assert.deepEqual(resolveSpawnCwd(`${normalDir} `, undefined), { ok: true, cwd: realpathSync.native(normalDir) })
 
     // Invalid explicit cwd MUST fail closed (never fall back to fallbackWorkspaceRoot or host cwd)
     const missingRes = resolveSpawnCwd(missingDir, normalDir)
@@ -96,7 +96,7 @@ test('resolveSessionWorkspace falls through stale configured workspaceRoot to va
       cfg: () => ({ workspaceRoot: staleDir }),
       sessions: () => undefined,
     } as unknown as CommandDeps
-    assert.equal(resolveSessionWorkspace(depsStaleCfg, makeCtx(validSessionDir)), realpathSync(validSessionDir))
+    assert.equal(resolveSessionWorkspace(depsStaleCfg, makeCtx(validSessionDir)), realpathSync.native(validSessionDir))
 
     // Both stale -> retains invalid candidate so downstream runner fails closed instead of using host cwd
     const bothStale = resolveSessionContext(depsStaleCfg, makeCtx(join(base, 'also-gone')))
@@ -153,7 +153,7 @@ test('runAgyOnce integration: actual spawn uses trailing-space cwd and fails clo
     assert.equal(okRes.ok, true, okRes.error)
     assert.equal(spawnCount, 1)
     const parsed = JSON.parse(okRes.text) as { cwd: string; prompt: string }
-    assert.equal(realpathSync(parsed.cwd), realpathSync(trailingSpaceDir))
+    assert.equal(realpathSync.native(parsed.cwd), realpathSync.native(trailingSpaceDir))
     assert.match(parsed.prompt, /safe content/)
     assert.match(parsed.prompt, /outside workspace boundary/)
     assert.doesNotMatch(parsed.prompt, /outside secret/)

@@ -265,7 +265,7 @@ export class BridgeSteps {
       onChange?.(token)
       return token
     }
-    return { bind, hold, close, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
+    return { bind, hold, close, drain: (timeoutMs = 3_000) => drainPtcQueue(agent, timeoutMs), resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
