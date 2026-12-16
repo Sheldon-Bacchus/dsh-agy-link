@@ -250,4 +250,33 @@ test('PTC port: run_code mirror wrapper avoids duplicate tool names and hides re
   assert.doesNotMatch(outerHtml, /agy-tv-summary/, 'must not duplicate job_list in summary when summary equals title')
   assert.match(outerHtml, /DSH/)
   assert.match(outerHtml, /\(no background jobs\)/, 'forwards settled subCall output to outer card preview')
+
+  const pwshBrief = toolStepBrief('call_mcp_tool', {
+    ServerName: 'dsh-tools-50705-2c978e7b8ff8',
+    ToolName: 'pwsh',
+    Arguments: { command: 'git status' },
+  })
+  assert.equal(pwshBrief, '$ git status')
+  const pwshBuilt = buildMirrorRunCode('r-ptc', 13, 'pwsh', pwshBrief)
+  const pwshHtml = renderToStaticMarkup(createEl(AgyRunCodeToolView, {
+    callId: 'outer-pwsh',
+    toolName: 'run_code',
+    block: { kind: 'tool-result', call: { name: 'run_code', argsRaw: JSON.stringify(pwshBuilt) }, content: [], isError: false },
+  }))
+  assert.match(pwshHtml, /git status/)
+  assert.doesNotMatch(pwshHtml, /"description"/)
+
+  const readBrief = toolStepBrief('call_mcp_tool', {
+    ServerName: 'dsh-tools-50705-2c978e7b8ff8',
+    ToolName: 'read',
+    Arguments: { file_path: 'C:/repo/package.json' },
+  })
+  assert.equal(readBrief, 'read C:/repo/package.json')
+  const readBuilt = buildMirrorRunCode('r-ptc', 14, 'read', readBrief)
+  const readHtml = renderToStaticMarkup(createEl(AgyRunCodeToolView, {
+    callId: 'outer-read',
+    toolName: 'run_code',
+    block: { kind: 'tool-result', call: { name: 'run_code', argsRaw: JSON.stringify(readBuilt) }, content: [], isError: false },
+  }))
+  assert.match(readHtml, /C:\/repo\/package\.json/)
 })

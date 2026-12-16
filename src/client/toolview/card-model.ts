@@ -132,19 +132,11 @@ function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, ho
 	}
 	if (TERMINAL_TOOLS.has(tool)) {
 		const command = pick(input, 'CommandLine', 'command_line', 'command', 'cmd', 'Cmd')
-			?? (desc && desc.startsWith('$ ') ? desc.replace(/\s*·\s*.*$/, '').replace(/^\$\s*/, '') : undefined)
+			?? (desc && desc.startsWith('$ ') ? desc.replace(/\s*·\s*.*$/, '').replace(/^\$\s*/, '') : desc)
 			?? JSON.stringify(input);
 		const cwdVal = pick(input, 'Cwd', 'cwd', 'WorkingDirectory', 'working_directory', 'workdir', 'WorkDir') ?? cwd;
 		const rowTitle = desc !== undefined && !desc.startsWith('$ ') && desc !== command ? desc + ' · ' + command : command;
-		return {
-			kind: 'terminal',
-			tool,
-			server: info.server,
-			title: rowTitle,
-			command,
-			...(cwdVal !== undefined ? { cwd: cwdVal } : {}),
-			output: out,
-		};
+		return { kind: 'terminal', tool, server: info.server, title: rowTitle, command, ...(cwdVal !== undefined ? { cwd: cwdVal } : {}), output: out };
 	}
 	if (DIFF_TOOLS.has(tool)) {
 		const rawPath = pick(input, 'TargetFile', 'target_file', 'path', 'file_path', 'Path', 'FilePath', 'AbsolutePath', 'targetFile', 'filename', 'FileName') ?? 'file';
@@ -153,27 +145,20 @@ function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, ho
 		const newText = pick(input, 'ReplacementContent', 'replacement_content', 'new_string', 'newText', 'content', 'NewString', 'NewText', 'Content', 'replacementContent', 'CodeContent', 'code_content', 'contents', 'FileContents', 'codeContent') ?? '';
 		const action = (tool === 'write_to_file' || tool === 'write_file' || tool === 'create_file') ? 'Write' : 'Edit';
 		const isGenericDesc = desc !== undefined && /^(file edit|editing file|write file|writing file|file write|edit file|editing|writing|file create|creating file)$/i.test(desc.trim());
-		const title = desc !== undefined && !isGenericDesc && !desc.includes(path)
-			? `${action} ${path} · ${desc}`
-			: `${action} ${path}`;
+		const title = desc !== undefined && !isGenericDesc && !desc.includes(path) ? `${action} ${path} · ${desc}` : `${action} ${path}`;
 		return { kind: 'diff', tool, server: info.server, title, path: rawPath, oldText, newText, output: out };
 	}
 	if (READ_TOOLS.has(tool)) {
-		const path = pick(input, 'AbsolutePath', 'absolute_path', 'TargetFile', 'target_file', 'path', 'file_path', 'filename', 'Path', 'FilePath', 'FileName', 'targetFile') ?? '';
+		const rawPath = pick(input, 'AbsolutePath', 'absolute_path', 'TargetFile', 'target_file', 'path', 'file_path', 'filename', 'Path', 'FilePath', 'FileName', 'targetFile')
+			?? (desc && /^read\s+/i.test(desc) ? desc.replace(/\s*·\s*.*$/, '').replace(/^read\s+/i, '') : '');
+		const path = rawPath === 'file' && desc && /^read file\b/i.test(desc) ? '' : rawPath;
 		const offset = num(input, 'offset', 'Offset') ?? num(input, 'StartLine', 'start_line');
 		const line = offset !== undefined ? (offset > 0 && (tool === 'view_file' || tool === 'read_file') ? offset : offset + 1) : undefined;
 		const isImg = isImageFile(path);
+		const title = path !== '' ? (desc && !/^read\s+/i.test(desc) ? `${desc} · ${path}` : 'Read ' + path) : (desc ?? 'Read');
 		return {
-			kind: isImg ? 'image' : 'read',
-			tool,
-			server: info.server,
-			title: desc ? `${desc} · ${path}` : path !== '' ? 'Read ' + path : 'Read',
-			path,
-			output: out,
-			isImage: isImg,
-			imagePath: isImg ? path : undefined,
-			prompt: desc,
-			imageName: path.split(/[/\\]/).pop() || 'image',
+			kind: isImg ? 'image' : 'read', tool, server: info.server, title, path, output: out, isImage: isImg,
+			imagePath: isImg ? path : undefined, prompt: desc, imageName: path.split(/[/\\]/).pop() || 'image',
 			...(path !== '' ? { location: { path, ...(line !== undefined ? { line } : {}) } } : {}),
 		};
 	}

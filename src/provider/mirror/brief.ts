@@ -20,18 +20,18 @@ export function toolStepBrief(toolName: string, args: unknown, server?: string):
     }
     return ''
   }
-  if (effTool === 'run_command' || effTool === 'execute_command' || effTool === 'ops_bash' || effTool === 'bash' || effTool === 'sh' || effTool === 'shell') {
+  if (effTool === 'run_command' || effTool === 'execute_command' || effTool === 'ops_bash' || effTool === 'bash' || effTool === 'sh' || effTool === 'shell' || effTool === 'pwsh' || effTool === 'powershell' || effTool === 'shell_command') {
     const cmd = pickStr('CommandLine', 'command_line', 'Command', 'command', 'Cmd', 'cmd')
     return cmd !== '' ? '$ ' + cmd.slice(0, 80) : 'run command'
   }
-  if (effTool === 'view_file' || effTool === 'read_file' || effTool === 'read') {
-    return 'read ' + (pickStr('AbsolutePath', 'absolute_path', 'Path', 'path', 'TargetFile', 'File') || 'file')
+  if (effTool === 'view_file' || effTool === 'read_file' || effTool === 'read' || effTool === 'open_file') {
+    return 'read ' + (pickStr('AbsolutePath', 'absolute_path', 'file_path', 'FilePath', 'Path', 'path', 'TargetFile', 'target_file', 'File', 'filename', 'FileName') || 'file')
   }
-  if (effTool === 'write_to_file' || effTool === 'create_file' || effTool === 'write_file') {
-    return 'write ' + (pickStr('TargetFile', 'target_file', 'Path', 'path', 'AbsolutePath', 'File') || 'file')
+  if (effTool === 'write_to_file' || effTool === 'create_file' || effTool === 'write_file' || effTool === 'write') {
+    return 'write ' + (pickStr('TargetFile', 'target_file', 'file_path', 'FilePath', 'Path', 'path', 'AbsolutePath', 'File', 'filename', 'FileName') || 'file')
   }
-  if (effTool === 'replace_file_content' || effTool === 'edit_file' || effTool === 'edit') {
-    return 'edit ' + (pickStr('TargetFile', 'target_file', 'Path', 'path', 'AbsolutePath', 'File') || 'file')
+  if (effTool === 'replace_file_content' || effTool === 'edit_file' || effTool === 'edit' || effTool === 'replace_in_file') {
+    return 'edit ' + (pickStr('TargetFile', 'target_file', 'file_path', 'FilePath', 'Path', 'path', 'AbsolutePath', 'File', 'filename', 'FileName') || 'file')
   }
   if (effTool === 'grep_search' || effTool === 'search' || effTool === 'ops_grep' || effTool === 'ops_glob' || effTool === 'glob' || effTool === 'find_by_name' || effTool === 'search_files' || effTool === 'search_file_content' || effTool === 'grep') {
     const rawPat = a.pattern ?? a.Pattern ?? a.query ?? a.Query ?? a.SearchPattern
