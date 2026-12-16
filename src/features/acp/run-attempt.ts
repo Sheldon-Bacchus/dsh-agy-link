@@ -42,7 +42,8 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, createRestrictedToolObserver, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { isSingleSidedBridgeActive } from '../../common/subagent-policy.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -141,7 +142,7 @@ async function runAcpPrompt(opts: {
   }
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
-  let warnedRestrictedSubagent = false
+  const observeRestrictedTool = createRestrictedToolObserver(proc, sid, recorder.rec, deps.log, isSingleSidedBridgeActive(cfg))
   let holdTracker: AcpAsyncHoldTracker | null = null
   try {
     subTracker?.start()
@@ -169,7 +170,7 @@ async function runAcpPrompt(opts: {
         else if (ev.stepKind === 'tool') {
           sawTools = true; trailingSawText = false; trailingSawThinking = false
           if (!cfg.nativeSubagents && !input.isAux) {
-            warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, warnedRestrictedSubagent, deps.log)
+            observeRestrictedTool(ev.tool?.name)
           }
         }
       }

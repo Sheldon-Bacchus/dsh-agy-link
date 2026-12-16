@@ -305,6 +305,21 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 				onClick: () => void setCfg('mcpBridgeScope', scope),
 			}, t(scope === 'all' ? 'config.mcpScopeAll' : 'config.mcpScopeHostOnly')))),
 		}) : null,
+		status.mcpBridge === true ? h(Row, {
+			style: { gap: '10px', flexWrap: 'wrap' },
+			left: rowCaption(t('config.mcpConfigScope'), t('config.mcpConfigScopeDesc')),
+			right: segGroup(([
+				{ id: 'acp', label: t('config.mcpConfigScopeAcp') },
+				{ id: 'global', label: t('config.mcpConfigScopeGlobal') },
+				{ id: 'workspace', label: t('config.mcpConfigScopeWorkspace') },
+				{ id: 'both', label: t('config.mcpConfigScopeBoth') },
+			] as const).map(opt => h(Button, {
+				key: opt.id,
+				variant: (status.mcpConfigScope ?? 'global') === opt.id ? 'segActive' : 'seg',
+				disabled: loadingAction === 'config:mcpConfigScope',
+				onClick: () => void setCfg('mcpConfigScope', opt.id),
+			}, opt.label))),
+		}) : null,
 		boolRow({
 			t,
 			title: t('config.mcpSchemaDoctor'),

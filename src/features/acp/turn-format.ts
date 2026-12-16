@@ -1,6 +1,10 @@
 // Small pure formatting and staging helpers for one ACP turn.
 import { readFile } from 'node:fs/promises'
-import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
+import {
+  formatRestrictedSubagentWarning,
+  isRestrictedNativeSubagentTool,
+  isSingleSidedBridgeActive,
+} from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { AcpProcess } from './client.ts'
@@ -59,13 +63,16 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
 export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & {
+    cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> & Partial<Pick<AttemptInput['cfg'], 'mcpBridge' | 'mcpBridgeScope'>>
+  },
   deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
+  const singleSidedBridge = isSingleSidedBridgeActive(input.cfg)
   if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
-    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName)))
+    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName, { singleSidedBridge })))
   }
   if (
     !input.isAux
@@ -112,15 +119,16 @@ export function bindAcpPermissionBridge(
   }
 }
 
-/** Record one visible warning if agy emits a restricted native subagent tool call. */
+/** Record one visible warning if agy emits a restricted native tool call. */
 export function maybeWarnRestrictedSubagent(
   toolName: string | undefined,
   rec: Pick<RunRecording, 'append'>,
   alreadyWarned: boolean,
   log?: (msg: string) => void,
+  singleSidedBridge = false,
 ): boolean {
-  if (alreadyWarned || !toolName || !isRestrictedNativeSubagentTool(toolName)) return alreadyWarned
-  const text = formatRestrictedSubagentWarning(toolName)
+  if (alreadyWarned || !toolName || !isRestrictedNativeSubagentTool(toolName, { singleSidedBridge })) return alreadyWarned
+  const text = formatRestrictedSubagentWarning(toolName, singleSidedBridge)
   rec.append({
     kind: 'step',
     stepKey: 'acp-native-subagent-disabled',
@@ -131,6 +139,25 @@ export function maybeWarnRestrictedSubagent(
   })
   log?.(`acp: ${text}`)
   return true
+}
+
+/** Stop an ACP turn when a restricted native tool slips past permission gating. */
+export function createRestrictedToolObserver(
+  proc: Pick<AcpProcess, 'cancelSession'>,
+  sid: string,
+  rec: Pick<RunRecording, 'append'>,
+  log?: (msg: string) => void,
+  singleSidedBridge = false,
+): (toolName: string | undefined) => void {
+  let warned = false
+  let cancelled = false
+  return (toolName) => {
+    warned = maybeWarnRestrictedSubagent(toolName, rec, warned, log, singleSidedBridge)
+    if (toolName && isRestrictedNativeSubagentTool(toolName, { singleSidedBridge }) && !cancelled) {
+      cancelled = true
+      try { proc.cancelSession(sid) } catch (error) { log?.('acp: could not cancel restricted tool turn: ' + String(error)) }
+    }
+  }
 }
 
 /** Compute per-turn idle, long-tool, max-turn, and schedule-release budgets. */

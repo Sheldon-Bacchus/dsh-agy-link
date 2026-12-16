@@ -1,5 +1,9 @@
 import { bridgeAllows, projectBridgeTools, toolNameBudget } from '../common/bridge-tools.ts'
-import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
+import {
+  isSingleSidedBridgeActive,
+  NATIVE_SUBAGENTS_DISABLED_NOTICE,
+  SINGLE_SIDED_BRIDGE_DISABLED_NOTICE,
+} from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
 // this hop (trailing user/tool selection, binding lookup/invalidation, history
@@ -74,6 +78,16 @@ const AGY_BUILTIN_TOOLS = new Set([
   'manage_task', 'update_steps', 'update_focus', 'search_web', 'read_url_content', 'generate_image',
 ])
 
+const DSH_TO_AGY_SYNONYMS: ReadonlyArray<[string, readonly string[]]> = [
+  ['read', ['read_file', 'view_file']],
+  ['write', ['write_file', 'write_to_file']],
+  ['edit', ['edit_file', 'replace_file_content', 'multi_replace_file_content']],
+  ['apply_patch', ['edit_file', 'replace_file_content', 'multi_replace_file_content']],
+  ['pwsh', ['run_command']],
+  ['grep', ['grep_search']],
+  ['glob', ['find_by_name', 'list_dir']],
+]
+
 function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['tools']>, cfg: PluginConfig): string {
   const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist), toolNameBudget(server))
   if (!exposed.length) return ''
@@ -82,6 +96,13 @@ function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['to
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
+  }
+  const exposedNames = new Set(exposed.map(({ tool }) => tool.name))
+  const synonymPairs = DSH_TO_AGY_SYNONYMS
+    .filter(([dshTool]) => exposedNames.has(dshTool))
+    .map(([dshTool, agyTools]) => `${dshTool} instead of AGY ${agyTools.join('/')}`)
+  if (synonymPairs.length) {
+    hint += ` Prefer bridged DSH tools over AGY equivalents (${synonymPairs.join('; ')}).`
   }
   return hint + '\n\n'
 }
@@ -171,7 +192,9 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   }
   const routingTools = input.routingTools ?? options.tools
   const bridgeHint = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : ''
-  const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
+  const subagentHint = !cfg.nativeSubagents && !isAux
+    ? `${isSingleSidedBridgeActive(cfg) ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n${SINGLE_SIDED_BRIDGE_DISABLED_NOTICE}` : NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n`
+    : ''
   const routing = bridgeHint + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids

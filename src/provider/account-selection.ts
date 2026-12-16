@@ -14,6 +14,7 @@ import {
 } from '../common/pool-types.ts'
 import type { RoutingChangeBus } from '../common/routing-bus.ts'
 import { resolveModelSlug } from '../domain/models/parse.ts'
+import { assertOrchestrationModelAllowed } from '../common/orchestrator.ts'
 import { isModelQuotaClear, resolveEligibleActiveAccountId } from '../domain/accounts/selection.ts'
 import { resolveWaterfallRoute, type BankedResetHint, type WaterfallRouteDecision } from '../domain/accounts/waterfall.ts'
 import { buildGeminiKeyAccount } from '../host/gemini-key-store.ts'
@@ -345,6 +346,7 @@ function finalizeSelectedDecision(
 export async function selectSessionAccount(input: AccountSelectionInput): Promise<AccountSelectionResult> {
   const { deps, cfg, model, isAux, sessionKey, reasoningEffort, signal } = input
   let activeModel = model === '' ? cfg.defaultModel : model
+  assertOrchestrationModelAllowed(activeModel, (deps.getConfig?.() ?? cfg).showOrchestration, isAux)
   let family = modelFamilyOf(activeModel)
   if (model === '' && activeModel !== '' && !isAux && sessionKey !== '') {
     deps.syncSessionModel?.(sessionKey, activeModel, reasoningEffort)

@@ -359,13 +359,16 @@ export interface PluginConfig {
   /**
    * Show multi-agent Orchestration UI & orchestrator models/controls (default: true).
    * Set false to hide the header 编排 button, right sidebar Orchestration tab,
-   * orchestrator model settings, and `gemini-pro-orchestrator*` picker entries (#258).
+   * orchestrator model settings, and `gemini-pro-orchestrator*` picker entries,
+   * and reject persisted Orchestrator model calls on foreground turns (#258).
    */
   showOrchestration: boolean
   /**
    * Allow AGY's native subagent tools and header counter (default: true).
    * Set false to prohibit native subagents (`invoke_subagent`, `define_subagent`,
    * `manage_subagents`, `browser_subagent`) and hide the header subagent pill (#258).
+   * When `mcpBridge: true` and `mcpBridgeScope: 'all'` are also active, enters
+   * single-sided DSH mode: all unprefixed AGY-native tools are denied/cancelled in ACP.
    */
   nativeSubagents: boolean
   /**

@@ -172,6 +172,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           backgroundWakeup: cfg.backgroundWakeup,
           mcpBridge: cfg.mcpBridge,
           mcpBridgeScope: cfg.mcpBridgeScope,
+          mcpConfigScope: cfg.mcpConfigScope,
           mcpSchemaDoctor: cfg.mcpSchemaDoctor !== false,
           bridgeDiagnostic: adapter.bridgeDiagnostic ?? null,
           backgroundWakeupTtlMinutes: cfg.backgroundWakeupTtlMinutes,

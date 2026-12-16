@@ -564,6 +564,14 @@ export async function* runAgyAttempt(
     if (acpRec !== null) {
       return acpRec
     }
+    if (attemptInput.cfg.mcpBridge && attemptInput.cfg.mcpConfigScope === 'acp' && attemptInput.bridgeRoute && !attemptInput.isAux) {
+      slot.releaseOnce()
+      deps.clearInFlightPrompt(attemptInput.sessionKey, attemptInput.prompt)
+      throw new LlmError(
+        'ACP session failed before streaming; refusing silent fallback to CLI -p because mcpConfigScope="acp" with mcpBridge=true would drop all DSH MCP tools. Retry or switch mcpConfigScope to global/workspace.',
+        Err.PROCESS_EXIT,
+      )
+    }
     if (input.binding && !attemptInput.binding) {
       // ACP invalidated the saved conversation. If the prompt omitted system
       // sections that cannot be restored, fail cleanly instead of sending half a prompt.

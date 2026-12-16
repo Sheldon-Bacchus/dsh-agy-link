@@ -58,6 +58,19 @@ export function isOrchestratorModel(modelId?: string): boolean {
 }
 
 /**
+ * Backend guard for `showOrchestration=false`: prevents a persisted session
+ * selection from silently invoking AGY's Orchestrator cascade after the user
+ * turned orchestration off in settings.
+ */
+export function assertOrchestrationModelAllowed(modelId: string | undefined, showOrchestration: boolean, isAux = false): void {
+  if (isAux || showOrchestration !== false || !isOrchestratorModel(modelId)) return
+  throw new Error(
+    `AGY Orchestrator model "${modelId}" is disabled because showOrchestration=false. `
+    + 'Select a normal model (for example gemini-4-hydrogen) or re-enable Orchestration UI & models.',
+  )
+}
+
+/**
  * Format an agy tiered model slug for an Orchestrator planner/executor slot
  * (`<base>-<effort>` when effort-capable, or `<model>` for model/agy default).
  * Returns `undefined` when the role model itself is left empty (`Auto`).
