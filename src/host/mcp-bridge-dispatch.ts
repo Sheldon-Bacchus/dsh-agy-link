@@ -4,6 +4,7 @@
 // `PTC_RUNTIME_CONFLICT` backoff, and deferred tool activation in one place.
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
+import { WAIT_AGENT_MAX_TIMEOUT_MS } from '../common/bridge-tools.ts'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { isStepDisposed, type BridgeStep } from './bridge-steps.ts'
 import {
@@ -93,10 +94,54 @@ function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, 
   return (!svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
 }
 
+function clampWaitTimeoutValue(value: unknown): unknown {
+  if (typeof value === 'number') {
+    return !Number.isNaN(value) && value > WAIT_AGENT_MAX_TIMEOUT_MS ? WAIT_AGENT_MAX_TIMEOUT_MS : value
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (!Number.isNaN(parsed) && parsed > WAIT_AGENT_MAX_TIMEOUT_MS) return WAIT_AGENT_MAX_TIMEOUT_MS
+  }
+  return value
+}
+
+function clampWaitAgentRecord(record: Record<string, unknown>): Record<string, unknown> {
+  if (!('timeout_ms' in record)) return record
+  const clamped = clampWaitTimeoutValue(record.timeout_ms)
+  return clamped === record.timeout_ms ? record : { ...record, timeout_ms: clamped }
+}
+
+/** Clamp `wait_agent` `timeout_ms` to `<= WAIT_AGENT_MAX_TIMEOUT_MS` before forwarding to DSH. */
+export function clampBridgeToolArgs(dshName: string, args: unknown): unknown {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return args
+  const rec = args as Record<string, unknown>
+  if (dshName === 'wait_agent') return clampWaitAgentRecord(rec)
+  if (dshName === 'toolbox' && rec.action === 'call' && rec.tool === 'wait_agent') {
+    const inner = rec.arguments
+    if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+      const clampedInner = clampWaitAgentRecord(inner as Record<string, unknown>)
+      return clampedInner === inner ? rec : { ...rec, arguments: clampedInner }
+    }
+    if (typeof inner === 'string') {
+      try {
+        const parsed = JSON.parse(inner) as unknown
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clampedInner = clampWaitAgentRecord(parsed as Record<string, unknown>)
+          return clampedInner === parsed ? rec : { ...rec, arguments: JSON.stringify(clampedInner) }
+        }
+      } catch {
+        return rec
+      }
+    }
+  }
+  return args
+}
+
 export async function executeBridgeToolCall(
   opts: BridgeCallDispatchInput,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const { svc, dshName, args, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit, readImage } = opts
+  const { svc, dshName, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit, readImage } = opts
+  const args = clampBridgeToolArgs(dshName, opts.args)
   const conflictDelays = opts.ptcConflictRetryDelaysMs ?? DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS
   let step = opts.initialStep
 

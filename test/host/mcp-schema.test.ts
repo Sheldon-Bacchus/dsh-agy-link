@@ -403,3 +403,73 @@ describe('Gemini enum hygiene', () => {
     assert.equal(clean.properties.onlyEmpty?.enum, undefined)
   })
 })
+
+describe('toolbox & wait_agent schema hardening', () => {
+  it('promotes toolbox.arguments to type:object without mangling toolbox.tools or arbitrary typeless fields', () => {
+    const toolbox: McpToolDef = {
+      name: 'toolbox',
+      dshName: 'toolbox',
+      description: 'Discover and run deferred tools.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['list', 'schema', 'call'] },
+          tools: { description: 'Only for action schema: one exact tool name, or an array of them.' },
+          tool: { type: 'string', description: 'Only for action call: exact tool name to run.' },
+          arguments: { description: 'Only for action call: the argument object that tool declares.' },
+        },
+      },
+    }
+    const customFreeform: McpToolDef = {
+      name: 'custom_json',
+      dshName: 'custom_json',
+      description: 'Accepts arbitrary JSON.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          payload: { description: 'Any JSON scalar, array, or object.' },
+          nestedWithProps: { properties: { id: { type: 'string' } } },
+        },
+      },
+    }
+    const [prepToolbox, prepCustom] = prepareMcpTools([toolbox, customFreeform])
+    const tbProps = prepToolbox!.inputSchema.properties as Record<string, Record<string, unknown>>
+    assert.equal(tbProps.arguments?.type, 'object')
+    assert.equal(tbProps.arguments?.additionalProperties, true)
+    assert.equal(tbProps.tools?.type, undefined, 'toolbox.tools accepts string or array and must not become object')
+    const customProps = prepCustom!.inputSchema.properties as Record<string, Record<string, unknown>>
+    assert.equal(customProps.payload?.type, undefined, 'arbitrary typeless fields must remain untouched')
+    assert.equal(customProps.nestedWithProps?.type, 'object', 'nodes with explicit properties gain type:object')
+  })
+
+  it('clamps wait_agent timeout_ms maximum/default <= 105000 and injects auto-wakeup guidance', () => {
+    const waitAgent: McpToolDef = {
+      name: 'wait_agent',
+      dshName: 'wait_agent',
+      description: 'Wait for a subagent.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          timeout_ms: { type: 'integer', minimum: 1000, maximum: 3600000, default: 300000, description: 'Timeout in ms.' },
+        },
+      },
+    }
+    const [prepared] = prepareMcpTools([waitAgent])
+    assert.match(prepared!.description, /自动唤醒/)
+    assert.match(prepared!.description, /105s/)
+    const tm = (prepared!.inputSchema.properties as Record<string, Record<string, unknown>>).timeout_ms!
+    assert.equal(tm.maximum, 105_000)
+    assert.equal(tm.default, 105_000)
+    assert.match(String(tm.description), /105s/)
+
+    // A tighter caller maximum is preserved.
+    const tighter = sanitizeMcpSchema({
+      type: 'object',
+      properties: { timeout_ms: { type: 'integer', maximum: 30_000, default: 10_000 } },
+    }, 'wait_agent')
+    const tighterTm = (tighter.properties as Record<string, Record<string, unknown>>).timeout_ms!
+    assert.equal(tighterTm.maximum, 30_000)
+    assert.equal(tighterTm.default, 10_000)
+  })
+})

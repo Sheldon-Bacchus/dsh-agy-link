@@ -181,9 +181,9 @@ export function unwrapForeignServers(servers: Record<string, unknown>): string[]
  * Repair one tool's schema the way Gemini's validator demands. Exported
  * separately so the shim and the tests share exactly one implementation.
  */
-export function sanitizeToolSchema(raw: unknown): Record<string, unknown> {
+export function sanitizeToolSchema(raw: unknown, toolName?: string): Record<string, unknown> {
   const schema = isPlainObj(raw) ? raw : {}
-  const clean = sanitizeMcpSchema(schema)
+  const clean = sanitizeMcpSchema(schema, toolName)
   if (clean.type === undefined) clean.type = 'object'
   return enforceArrayItems(clean)
 }
@@ -200,10 +200,11 @@ export function sanitizeTools(tools: unknown): SanitizedTools {
   const repaired: string[] = []
   const out = tools.map((tool) => {
     if (!isPlainObj(tool)) return tool
+    const toolName = typeof tool.name === 'string' ? tool.name : undefined
     const before = JSON.stringify(tool.inputSchema ?? {})
-    const inputSchema = sanitizeToolSchema(tool.inputSchema)
+    const inputSchema = sanitizeToolSchema(tool.inputSchema, toolName)
     if (JSON.stringify(inputSchema) !== before) {
-      repaired.push(typeof tool.name === 'string' ? tool.name : '(unnamed)')
+      repaired.push(toolName ?? '(unnamed)')
     }
     return { ...tool, inputSchema }
   })

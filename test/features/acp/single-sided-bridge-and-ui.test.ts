@@ -212,6 +212,106 @@ test('runAgyAttempt fails closed when ACP returns null under mcpBridge=true and 
   }
 })
 
+test('runAgyAttempt refuses CLI fallback under mcpBridge=true + mcpConfigScope=acp for no-route, jsonSchema, custom agySettings, and preserves ACP error', async () => {
+  const cases: Array<{
+    label: string
+    overrides: Record<string, unknown>
+    runAcp?: (deps: unknown, input: unknown, slot: unknown) => Promise<null>
+    expectPattern: RegExp
+  }> = [
+    {
+      label: 'no route with ACP throw',
+      overrides: { bridgeRoute: undefined },
+      runAcp: async () => { throw new Error('ACP daemon socket closed') },
+      expectPattern: /ACP daemon socket closed[\s\S]*mcpConfigScope="acp"/,
+    },
+    {
+      label: 'no route with ACP pre-stream null',
+      overrides: { bridgeRoute: undefined },
+      runAcp: async (deps) => {
+        (deps as { onAcpPreStreamFailure?: (msg: string) => void }).onAcpPreStreamFailure?.('session/new timed out')
+        return null
+      },
+      expectPattern: /session\/new timed out[\s\S]*mcpConfigScope="acp"/,
+    },
+    {
+      label: 'jsonSchema override',
+      overrides: { bridgeRoute: 'route-json', jsonSchema: '{"type":"object"}' },
+      expectPattern: /jsonSchema[\s\S]*mcpConfigScope="acp"/,
+    },
+    {
+      label: 'custom agySettings override',
+      overrides: { bridgeRoute: 'route-settings', agySettings: '{"model":"x"}' },
+      expectPattern: /agySettings[\s\S]*mcpConfigScope="acp"/,
+    },
+    {
+      label: 'cli transport override',
+      overrides: { bridgeRoute: 'route-cli', transport: 'cli' },
+      expectPattern: /transport="cli"[\s\S]*mcpConfigScope="acp"/,
+    },
+  ]
+
+  for (const c of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-acp-guard-'))
+    try {
+      let released = false
+      let clearedPrompt = false
+      let activeRegistered = false
+      const runs = new RunRegistry()
+      const gen = runAgyAttempt(
+        {
+          acquire: async () => () => { released = true },
+          runs,
+          store: new SessionStore(dir),
+          clearInFlightPrompt: () => { clearedPrompt = true },
+          registerActiveRun: () => { activeRegistered = true },
+          unregisterActiveRun: () => {},
+          isSuperseded: () => false,
+          noteNetworkFailure: () => 0,
+          clearNetworkStreak: () => {},
+          dropFailoverBudget: () => {},
+          clearRateLimitFailover: () => {},
+          sharesSingleEgress: () => false,
+          lastAccountSpawnTime: new Map(),
+          minSpawnIntervalMs: 0,
+          runAcp: (c.runAcp ?? (async () => null)) as never,
+        },
+        {
+          cfg: { ...defaultConfig(), transport: 'acp', mcpBridge: true, mcpConfigScope: 'acp' },
+          bin: 'agy',
+          permissionMode: 'skip',
+          sessionKey: 'sess-guard',
+          sessionAccountKey: 'sess-guard',
+          isAux: false,
+          account: undefined,
+          prompt: 'hello',
+          model: 'gemini-4-hydrogen',
+          activeModel: 'gemini-4-hydrogen',
+          effort: '',
+          addDirs: [],
+          persistBinding: false,
+          binding: undefined,
+          messages: [],
+          newlySentImageIds: [],
+          family: 'google',
+          signal: undefined,
+          agyOnEvent: undefined,
+          workspaceRoot: dir,
+          ...c.overrides,
+        },
+      )
+      await assert.rejects(async () => {
+        while (!(await gen.next()).done) { /* drain notices */ }
+      }, c.expectPattern, `${c.label} must fail closed`)
+      assert.equal(released, true, `${c.label}: slot must be released`)
+      assert.equal(clearedPrompt, true, `${c.label}: in-flight prompt must be cleared`)
+      assert.equal(activeRegistered, false, `${c.label}: must not allocate CLI run/spawn`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
 test('/status exposes mcpConfigScope, RuntimeControlsSection renders it, and all locales define keys', async () => {
   const s = setup({ getConfig: () => ({ mcpBridge: true, mcpBridgeScope: 'all', mcpConfigScope: 'acp' }) })
   const statusRes = await s.call('/plugins/agy-link/status', fakeReq('GET', '/'))

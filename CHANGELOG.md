@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.171-local.1 (2026-12-16)
+
+- **Rebase onto upstream `0.6.171` (`dffc0d9`):** Retains all upstream concurrency/lifecycle fixes (including `runSerializedPtc` `acquired` lock fix, `SessionClaimLock`, `AcpProcess.close()`, `PrimaryIdentityTransientError`, and Windows Markdown path normalization).
+- **Port DSH 0.3 PTC & single-sided bridge stack (`0.6.170-local.1`..`local.12` + `fix/single-sided-bridge-ui`):** Unfolds `selectBaseRoot` PTC bindings, formats session-hashed `dsh-tools-*` cards and `pwsh`/`read`/`file_path` briefs, sets bundle defaults (`mcpBridge: true`, `mcpBridgeScope: 'all'`), enforces single-sided native tool gating when `nativeSubagents=false`, and exposes `mcpConfigScope` in `/status` and UI settings.
+- **Harden `wait_agent`, `toolbox`, ACP->CLI fallback guard, and `mcpConfigScope` hot-switch:** Hides `wait_agent` by default (`mcpHideWaitAgent: true`) with schema/runtime `timeout_ms <= 105000` clamping, promotes `toolbox.arguments` to `type: 'object'`, fails closed before CLI spawn when `mcpBridge && mcpConfigScope === 'acp'`, and differentially restores out-of-scope disk registry files on `mcpConfigScope` hot-switches.
+
 ## 0.6.171 (2026-12-15)
 
 ### English

@@ -122,6 +122,8 @@ export interface AttemptCredentialDeps {
 export interface AttemptAcpDeps {
   /** Optional persistent ACP attempt driver injected by host. */
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
+  /** Optional pre-stream ACP failure hook so fail-closed guards preserve the root error. */
+  onAcpPreStreamFailure?: (reason: string) => void
   /** Bind a persistent ACP process MCP route to the active step route for one turn. */
   bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   /** Feed live models advertised by ACP session open responses into ModelCatalog. */

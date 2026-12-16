@@ -15,6 +15,16 @@ const BASIC_TOOLS = new Set([
 
 export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set(['agy_ask', 'agy_tool', 'agy_image'])
 
+/** Hard single-call ceiling for `wait_agent` (below DSH 0.3 PTC's 120s timeout). */
+export const WAIT_AGENT_MAX_TIMEOUT_MS = 105_000
+export const WAIT_AGENT_SCHEMA_NOTICE =
+  'AGY 会在子代理发回消息或完成时自动唤醒，无需循环等待，单次不可超过 105s。'
+
+export interface BridgeAllowsOptions {
+  /** Hide `wait_agent` from AGY by default (explicit allowlist or `false` re-exposes it). */
+  hideWaitAgent?: boolean
+}
+
 const DSH_BRIDGE_SERVER_RE = /^dsh(?:-tools)?(?:-\d+(?:-[a-f0-9]+)?)?$/i
 
 /** True when `server` identifies this plugin's reverse MCP bridge (`dsh-tools-<port>[-<hash>]`). */
@@ -28,10 +38,14 @@ export function formatMcpServerLabel(server: string | undefined): string | undef
   return isDshBridgeServer(server) ? 'DSH' : server
 }
 
-export function bridgeAllows(scope: Scope, allowlist: string): (name: string) => boolean {
+export function bridgeAllows(scope: Scope, allowlist: string, opts?: BridgeAllowsOptions): (name: string) => boolean {
   const allowed = new Set(allowlist.split(',').map(s => s.trim()).filter(Boolean))
-  return name => !INTERNAL_TOOL_NAMES.has(name) && (scope === 'all' || !BASIC_TOOLS.has(name)) &&
-    (allowed.size === 0 || allowed.has(name))
+  const hideWaitAgent = opts?.hideWaitAgent ?? true
+  return name => {
+    if (INTERNAL_TOOL_NAMES.has(name)) return false
+    if (hideWaitAgent && name === 'wait_agent' && !allowed.has('wait_agent')) return false
+    return (scope === 'all' || !BASIC_TOOLS.has(name)) && (allowed.size === 0 || allowed.has(name))
+  }
 }
 
 /** MCP tool names are [a-zA-Z0-9_-]; distinct DSH names may normalize to the same label. */

@@ -50,8 +50,6 @@ import {
   buildSpawnArgs,
   createAttemptRecorder,
   createAttemptSlot,
-  orchestratorSettingsCoveredByAcp,
-  resolveEffectiveAgySettings,
   sanitizeAndTrimPrompt,
   type AttemptDeps,
   type AttemptInput,
@@ -59,6 +57,7 @@ import {
   type AttemptSlot,
   type SpawnPlan,
 } from './attempt.ts'
+import { tryRunAcpAttempt } from './attempt-acp-gate.ts'
 import { startAttemptProcess, type SpawnedAttempt } from './attempt-spawn.ts'
 
 function describeDispatchTimeoutNotice(cfg: PluginConfig, attempt: number, maxAttempts: number, backoffMs: number): string {
@@ -554,34 +553,8 @@ export async function* runAgyAttempt(
     const ok = await deps.ensureFreshToken(attemptInput.account).catch(() => false)
     if (ok) attemptInput.tokenRefreshedFor = attemptInput.account.id
   }
-  const effectiveAgySettings = resolveEffectiveAgySettings(attemptInput)
-  // Orchestrator-only overrides are written to the account's settings.json by
-  // the ACP path itself, so they no longer force the batch CLI (issue #204).
-  // Free-form agySettings still do: persisting them would outlive one call.
-  const acpCoversSettings = orchestratorSettingsCoveredByAcp(attemptInput)
-  if ((attemptInput.transport ?? attemptInput.cfg.transport) === 'acp' && deps.runAcp && !attemptInput.jsonSchema && (!effectiveAgySettings || acpCoversSettings)) {
-    const acpRec = await deps.runAcp(deps, attemptInput, slot).catch(() => null)
-    if (acpRec !== null) {
-      return acpRec
-    }
-    if (attemptInput.cfg.mcpBridge && attemptInput.cfg.mcpConfigScope === 'acp' && attemptInput.bridgeRoute && !attemptInput.isAux) {
-      slot.releaseOnce()
-      deps.clearInFlightPrompt(attemptInput.sessionKey, attemptInput.prompt)
-      throw new LlmError(
-        'ACP session failed before streaming; refusing silent fallback to CLI -p because mcpConfigScope="acp" with mcpBridge=true would drop all DSH MCP tools. Retry or switch mcpConfigScope to global/workspace.',
-        Err.PROCESS_EXIT,
-      )
-    }
-    if (input.binding && !attemptInput.binding) {
-      // ACP invalidated the saved conversation. If the prompt omitted system
-      // sections that cannot be restored, fail cleanly instead of sending half a prompt.
-      if (input.systemWatermarks?.nextSystemHash && !attemptInput.systemWatermarks?.nextSystemHash) {
-        slot.releaseOnce()
-        deps.clearInFlightPrompt(input.sessionKey, attemptInput.prompt)
-        throw new LlmError('Unable to restore the full prompt after ACP session reset', Err.PROCESS_EXIT)
-      }
-    }
-  }
+  const acpRec = await tryRunAcpAttempt(deps, input, attemptInput, slot)
+  if (acpRec !== null) return acpRec
   // Allocate the CLI recorder + conversation snapshot ONLY when CLI actually runs
   // (prevents leaking an unsettled RunRecording on every ACP turn and ensures the
   // recorder binds to the post-failover account).

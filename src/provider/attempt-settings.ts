@@ -81,3 +81,19 @@ export function orchestratorSettingsCoveredByAcp(
   const hasG1 = wantG1 || input.account?.useG1Credits === false || (input.routeTier === 'pool_free' && effectiveUseG1CreditsFor(input.cfg, input.account))
   return isOrch || hasG1
 }
+
+export function acpFallbackBlockDetail(input: {
+  jsonSchema?: string
+  effectiveAgySettings?: string
+  acpCoversSettings: boolean
+  effectiveTransport: string
+  hasRunAcp: boolean
+  acpFailureReason?: string
+}): string | undefined {
+  if (input.acpFailureReason) return input.acpFailureReason
+  if (input.jsonSchema) return 'jsonSchema is not supported on ACP'
+  if (input.effectiveAgySettings && !input.acpCoversSettings) return 'custom agySettings requires CLI -p'
+  if (input.effectiveTransport !== 'acp') return `transport="${input.effectiveTransport}" cannot use ACP`
+  if (!input.hasRunAcp) return 'ACP transport driver is unavailable'
+  return undefined
+}

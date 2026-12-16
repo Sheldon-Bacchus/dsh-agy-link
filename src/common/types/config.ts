@@ -210,6 +210,8 @@ export interface PluginConfig {
   mediaMaxImages: number
   /** Experimental: expose DSH tools to agy over a local MCP bridge. */
   mcpBridge: boolean
+  /** Hide `wait_agent` from AGY over the MCP bridge by default (AGY auto-wakes on subagent messages/completion). */
+  mcpHideWaitAgent: boolean
   /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
   mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'

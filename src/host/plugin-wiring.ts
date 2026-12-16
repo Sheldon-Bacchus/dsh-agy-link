@@ -21,9 +21,9 @@ import {
   mcpRegistryTargets,
   pruneBridgeRegistryTargets,
   pruneStaleBridgeToolStateCaches,
-  registerBridgeMcpConfig,
   sanitizeShimPath,
   startMcpBridge,
+  syncBridgeRegistryTargets,
   syncStandaloneSchemaDoctor,
   teardownBridgeState,
   type ToolsServiceLike,
@@ -369,6 +369,7 @@ export function mountMcpBridgeController(
           readImage: ref => services.readSessionImage(ref),
           allowlist: () => getConfig().mcpToolAllowlist,
           scope: () => getConfig().mcpBridgeScope,
+          hideWaitAgent: () => getConfig().mcpHideWaitAgent,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
           eagerTools: () => getConfig().mcpEagerTools,
           lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion }),
@@ -385,7 +386,7 @@ export function mountMcpBridgeController(
         const uniqueTargets = registryTargets(current)
         const cacheTargets = [...uniqueTargets, agyMcpConfigPath(), ...accountDirs().map(dir => agyMcpConfigPath('', isolatedHomeEnv(dir)))]
         void pruneStaleBridgeToolStateCaches(cacheTargets, bridge.port, log).catch(() => {})
-        for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file, current.mcpSchemaDoctor)
+        syncBridgeRegistryTargets(bridgeState, uniqueTargets, current.mcpSchemaDoctor)
         log('mcp bridge ready at ' + bridge.url + ' (registries: ' + uniqueTargets.join(', ') + ')' + (toolsSvc ? '' : ' (tools service not yet available)'))
       } catch (e) {
         await teardownBridgeState(bridgeState)
@@ -411,7 +412,7 @@ export function mountMcpBridgeController(
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       startBridgeAsync()
     } else if (want && bridgeState.bridge !== null) {
-      for (const file of targets) registerBridgeMcpConfig(bridgeState, file, cfg.mcpSchemaDoctor)
+      syncBridgeRegistryTargets(bridgeState, targets, cfg.mcpSchemaDoctor)
     }
   }
   syncMcpBridge()

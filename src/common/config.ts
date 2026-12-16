@@ -210,7 +210,7 @@ export function resolveConfig(
     mediaTtlMs: asNum(get('mediaTtlMs')) ?? base.mediaTtlMs,
     mediaMaxBytes: asNum(get('mediaMaxBytes')) ?? base.mediaMaxBytes,
     mediaMaxImages: asNum(get('mediaMaxImages')) ?? base.mediaMaxImages,
-    mcpBridge: asBool(get('mcpBridge')) ?? base.mcpBridge,
+    mcpBridge: asBool(get('mcpBridge')) ?? base.mcpBridge, mcpHideWaitAgent: asBool(get('mcpHideWaitAgent')) ?? base.mcpHideWaitAgent,
     mcpSchemaDoctor: asBool(get('mcpSchemaDoctor')) ?? base.mcpSchemaDoctor,
     mcpBridgeScope: [env.DSH_AGY_MCP_BRIDGE_SCOPE, overrides.mcpBridgeScope, e.mcpBridgeScope]
       .find(value => value === 'all' || value === 'host-only') ?? base.mcpBridgeScope,
@@ -403,7 +403,7 @@ export function resolveConfig(
     const sd = asBool(env.DSH_AGY_MCP_SCHEMA_DOCTOR)
     if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
-  if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST; if (env.DSH_AGY_MCP_EAGER_TOOLS !== undefined) cfg.mcpEagerTools = env.DSH_AGY_MCP_EAGER_TOOLS; if (env.DSH_AGY_BOOT_PROBE_ENABLED !== undefined) cfg.bootProbeEnabled = asBool(env.DSH_AGY_BOOT_PROBE_ENABLED) ?? cfg.bootProbeEnabled
+  if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST; if (env.DSH_AGY_MCP_EAGER_TOOLS !== undefined) cfg.mcpEagerTools = env.DSH_AGY_MCP_EAGER_TOOLS; if (env.DSH_AGY_BOOT_PROBE_ENABLED !== undefined) cfg.bootProbeEnabled = asBool(env.DSH_AGY_BOOT_PROBE_ENABLED) ?? cfg.bootProbeEnabled; if (env.DSH_AGY_MCP_HIDE_WAIT_AGENT !== undefined) cfg.mcpHideWaitAgent = asBool(env.DSH_AGY_MCP_HIDE_WAIT_AGENT) ?? cfg.mcpHideWaitAgent
   if (env.DSH_AGY_ASK_QUESTION_BRIDGE !== undefined) {
     const ab = asBool(env.DSH_AGY_ASK_QUESTION_BRIDGE)
     if (ab !== undefined) cfg.askQuestionBridge = ab

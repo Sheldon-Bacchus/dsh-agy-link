@@ -428,7 +428,7 @@ export async function runAcpAttempt(
     ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
     ...(deps.log === undefined ? {} : { log: deps.log }),
   })
-  if (!prep.ok) return null
+  if (!prep.ok) { deps.onAcpPreStreamFailure?.('settings sync ' + prep.reason); return null }
   const settingsTag = prep.settingsTag
   if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
     const fresh = await raceAbort(deps.ensureFreshToken(account), input.signal, 'aborted').catch(() => false)
@@ -539,11 +539,11 @@ export async function runAcpAttempt(
           if (await healAcpAuthOnce({ deps, account, usesSharedSlot })) continue
         }
         deps.log?.(`acp pre-stream auth failure (${msg}) — discarded unauthenticated process, falling back to CLI -p`)
-        return null
+        deps.onAcpPreStreamFailure?.(msg); return null
       }
       if (!proc.isAlive() || proc.sessionCount === 0) pool.discardProcess(proc)
       deps.log?.(`acp pre-stream failure (${msg}) — falling back to CLI -p transport`)
-      return null
+      deps.onAcpPreStreamFailure?.(msg); return null
     }
   }
 

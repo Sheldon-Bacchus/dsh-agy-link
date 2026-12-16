@@ -10,7 +10,7 @@ export function ownsNativeSubagentApproval(
 ): boolean {
   if (!cfg.mcpUseHostToolPolicy || !cfg.mcpBridge || cfg.mcpConfigScope !== 'acp' || cfg.mcpBridgeScope !== 'host-only') return false
   if (!step || step.signal.aborted || String(step.agent.session.id) !== sessionId) return false
-  const allows = bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist)
+  const allows = bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist, { hideWaitAgent: cfg.mcpHideWaitAgent })
   const exposed = projectBridgeTools(step.schemas, allows, toolNameBudget(server))
   const tool = exposed.find(({ name }) => agyName === `mcp_${server}_${name}`)?.tool
   if (!tool || !DSH_SUBAGENT_TOOLS.has(tool.name)) return false

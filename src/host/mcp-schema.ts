@@ -6,6 +6,10 @@
  */
 
 import {
+  WAIT_AGENT_MAX_TIMEOUT_MS,
+  WAIT_AGENT_SCHEMA_NOTICE,
+} from '../common/bridge-tools.ts'
+import {
   DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
   MAX_EAGER_MCP_UTF8_BYTES,
@@ -302,13 +306,71 @@ export function enforceArrayItems<T>(node: T): T {
   return node
 }
 
+function shouldPromoteUntypedObject(propKey: string, prop: Record<string, unknown>, toolName?: string): boolean {
+  if (prop.type !== undefined) return false
+  if (isPlainObj(prop.properties)) return true
+  if ('items' in prop || 'enum' in prop || 'anyOf' in prop || 'oneOf' in prop || 'allOf' in prop) return false
+  if (toolName === 'toolbox' && propKey === 'arguments') return true
+  return propKey === 'arguments' && typeof prop.description === 'string' && /\bargument\s+object\b/i.test(prop.description)
+}
+
+function clampWaitAgentTimeoutSchema(prop: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...prop }
+  const curMax = out.maximum
+  out.maximum = typeof curMax === 'number' && Number.isFinite(curMax)
+    ? Math.min(curMax, WAIT_AGENT_MAX_TIMEOUT_MS)
+    : WAIT_AGENT_MAX_TIMEOUT_MS
+  if (typeof out.default === 'number' && Number.isFinite(out.default) && out.default > WAIT_AGENT_MAX_TIMEOUT_MS) {
+    out.default = WAIT_AGENT_MAX_TIMEOUT_MS
+  }
+  const prevDesc = typeof out.description === 'string' ? out.description.trim() : ''
+  if (!prevDesc.includes('105s')) {
+    out.description = prevDesc === '' ? WAIT_AGENT_SCHEMA_NOTICE : `${WAIT_AGENT_SCHEMA_NOTICE} ${prevDesc}`
+  }
+  return out
+}
+
+function normalizeToolPropertyContracts(schema: Record<string, unknown>, toolName?: string): Record<string, unknown> {
+  if (!isPlainObj(schema.properties)) return schema
+  let changed = false
+  const nextProps: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(schema.properties)) {
+    if (!isPlainObj(v)) {
+      nextProps[k] = v
+      continue
+    }
+    let next = v
+    if (shouldPromoteUntypedObject(k, next, toolName)) {
+      next = {
+        ...next,
+        type: 'object',
+        ...(!isPlainObj(next.properties) && next.additionalProperties === undefined ? { additionalProperties: true } : {}),
+      }
+      changed = true
+    }
+    if (toolName === 'wait_agent' && k === 'timeout_ms') {
+      next = clampWaitAgentTimeoutSchema(next)
+      changed = true
+    }
+    nextProps[k] = next
+  }
+  return changed ? { ...schema, properties: nextProps } : schema
+}
+
+function hardenWaitAgentDescription(tool: McpToolDef): string {
+  if ((tool.dshName || tool.name) !== 'wait_agent') return tool.description
+  if (tool.description.includes('105s')) return tool.description
+  const trimmed = tool.description.trim()
+  return trimmed === '' ? WAIT_AGENT_SCHEMA_NOTICE : `${WAIT_AGENT_SCHEMA_NOTICE} ${trimmed}`
+}
+
 /** Sanitize a single tool's JSON Schema for agy Go/RE2 compatibility. */
-export function sanitizeMcpSchema(raw: Record<string, unknown>): Record<string, unknown> {
+export function sanitizeMcpSchema(raw: Record<string, unknown>, toolName?: string): Record<string, unknown> {
   const defs: Record<string, unknown> = {
     ...(isPlainObj(raw.definitions) ? raw.definitions : {}),
     ...(isPlainObj(raw.$defs) ? raw.$defs : {}),
   }
-  const clean = sanitizeNode(raw, defs, new Set(), 0)
+  const clean = normalizeToolPropertyContracts(sanitizeNode(raw, defs, new Set(), 0), toolName)
   if (clean.type === undefined) clean.type = 'object'
   return clean
 }
@@ -447,10 +509,12 @@ export function prepareMcpTools(
   const pinned = new Set(eagerTools.map(name => name.trim()).filter(Boolean))
   const nameOf = (tool: McpToolDef): string => tool.dshName || tool.name
   const catalog = rawTools.map((rawTool) => {
+    const dshName = nameOf(rawTool)
     const tool = {
       ...rawTool,
+      description: hardenWaitAgentDescription(rawTool),
       // Gemini rejects the whole request if an array is missing `items`.
-      inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
+      inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema, dshName)),
     }
     if (!lazyMcpTools || pinned.has(nameOf(tool)) || isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
     return cap > 0 && tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
