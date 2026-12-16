@@ -164,6 +164,67 @@ export function reinstallAccountCredentialSlot(opts: {
   return ok
 }
 
+function missingAcpServerReason(bridge: unknown, route: string | undefined, routeState: unknown): string {
+  return !bridge ? 'the MCP bridge is not running'
+    : !route ? 'no bridge route is bound to this step'
+    : !routeState ? 'the bridge route is not resolved' : 'the ACP MCP server could not be constructed'
+}
+
+const bridgeGenerations = new WeakMap<object, number>()
+let nextBridgeGeneration = 0
+
+/** Stable per-bridge-instance generation so a restarted bridge invalidates pooled ACP processes. */
+function bridgeGeneration(bridge: object): string {
+  let gen = bridgeGenerations.get(bridge)
+  if (gen === undefined) {
+    gen = ++nextBridgeGeneration
+    bridgeGenerations.set(bridge, gen)
+  }
+  const endpoint = bridge as { port: number; token: string }
+  return `${gen}:${endpoint.port}:${endpoint.token}`
+}
+
+function createHostRunAcp(opts: {
+  ctx: Context
+  getConfig: () => PluginConfig
+  catalog: ModelCatalog
+  acpPool: AcpSessionPool
+  bridgeState: BridgeRegistryState
+  bridgeSteps: BridgeSteps
+  acpMcpCaches: AcpMcpSessionCaches
+}) {
+  const { ctx, getConfig, catalog, acpPool, bridgeState, bridgeSteps, acpMcpCaches } = opts
+  return (attemptDeps: Parameters<typeof runAcpAttempt>[1], attemptInput: Parameters<typeof runAcpAttempt>[2], slot: Parameters<typeof runAcpAttempt>[3]) => {
+    const bridge = bridgeState.bridge
+    const route = attemptInput.bridgeRoute
+    const routeState = route ? bridgeSteps.resolve(route) : undefined
+    const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && routeState
+      ? acpMcpServer(bridge, route, mcpServerKey(bridge.port, attemptInput.sessionKey)) : undefined
+    if (!server && attemptInput.cfg.mcpBridge && attemptInput.cfg.mcpConfigScope === 'acp' && !attemptInput.isAux) {
+      attemptDeps.onAcpPreStreamFailure?.(`ACP MCP server injection unavailable (${missingAcpServerReason(bridge, route, routeState)}); refusing to start ACP without DSH MCP tools`)
+      return Promise.resolve(null)
+    }
+    const diskBridgeId = attemptInput.cfg.mcpBridge && attemptInput.cfg.mcpConfigScope !== 'acp'
+      ? (bridge ? bridgeGeneration(bridge) : 'none')
+      : undefined
+    return runAcpAttempt(acpPool, {
+      ...attemptDeps,
+      onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
+      requestApproval: (req) => requestDshApproval(ctx, req),
+      ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
+        bridgeState.bridge === bridge && ownsNativeSubagentApproval(
+          getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
+        ),
+      } : {}),
+    }, attemptInput, slot, server ? [server] : undefined, server ? (proc, sid, env) => {
+      const file = agyMcpConfigPath('', env)
+      const files = bridgeState.acpToolCacheFiles ??= new Set()
+      files.add(file)
+      acpMcpCaches.track(proc, sid, file, server.name)
+    } : undefined, diskBridgeId)
+  }
+}
+
 export function createAgyAdapterForHost(opts: {
   ctx: Context
   getConfig: () => PluginConfig
@@ -246,27 +307,7 @@ export function createAgyAdapterForHost(opts: {
     onRun: opts.onRun,
     onParser: opts.onParser,
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
-    runAcp: (attemptDeps, attemptInput, slot) => {
-      const bridge = bridgeState.bridge
-      const route = attemptInput.bridgeRoute
-      const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
-        ? acpMcpServer(bridge, route, mcpServerKey(bridge.port, attemptInput.sessionKey)) : undefined
-      return runAcpAttempt(acpPool, {
-        ...attemptDeps,
-        onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
-        requestApproval: (req) => requestDshApproval(ctx, req),
-        ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
-          bridgeState.bridge === bridge && ownsNativeSubagentApproval(
-            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
-          ),
-        } : {}),
-      }, attemptInput, slot, server ? [server] : undefined, server ? (proc, sid, env) => {
-        const file = agyMcpConfigPath('', env)
-        const files = bridgeState.acpToolCacheFiles ??= new Set()
-        files.add(file)
-        acpMcpCaches.track(proc, sid, file, server.name)
-      } : undefined)
-    },
+    runAcp: createHostRunAcp({ ctx, getConfig, catalog, acpPool, bridgeState, bridgeSteps, acpMcpCaches }),
     agyVersion: opts.version,
     resolveAgyVersion: opts.resolveVersion,
     backgroundObserver: opts.backgroundWakeup,

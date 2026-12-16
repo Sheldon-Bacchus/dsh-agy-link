@@ -233,29 +233,54 @@ export function mcpRegistryTargets(
 }
 
 export interface StandaloneDoctorState {
-  doctorRestores?: Array<() => void>
+  doctorRestores?: Array<() => boolean>
 }
 
 export interface StandaloneDoctorOptions extends SchemaDoctorOptions {
   enabled: boolean
 }
 
-function makeStandaloneRestore(file: string): () => void {
-  return () => {
+/** True only for the benign "file already vanished" race; every other fs error is real. */
+export function isEnoentError(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'ENOENT'
+}
+
+/** Undo hook tagged with the file it restores, so pending hooks can be deduplicated by file. */
+type DoctorRestore = (() => boolean) & { readonly file?: string }
+
+/**
+ * Undo hook for a standalone schema-doctor wrapper. Returns `false` when a
+ * real filesystem error (EBUSY / EACCES / EPERM ...) left the file untouched so
+ * the caller can retain the hook and retry; a vanished file (ENOENT) is done.
+ */
+function makeStandaloneRestore(file: string): DoctorRestore {
+  return Object.assign(() => {
+    let current: string
     try {
-      if (!existsSync(file)) return
-      const current = readFileSync(file, 'utf8')
-      const parsed = JSON.parse(current) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
-      const doc = parsed as Record<string, unknown>
-      if (!doc.mcpServers || typeof doc.mcpServers !== 'object' || Array.isArray(doc.mcpServers)) return
-      const servers = doc.mcpServers as Record<string, unknown>
-      if (unwrapIfOrphaned(servers).length === 0) return
+      current = readFileSync(file, 'utf8')
+    } catch (err) {
+      return isEnoentError(err)
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(current)
+    } catch {
+      return true // unparseable: leave the user's file alone
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true
+    const doc = parsed as Record<string, unknown>
+    const rawServers = doc.mcpServers
+    if (rawServers === undefined) return true
+    if (!rawServers || typeof rawServers !== 'object' || Array.isArray(rawServers)) return true
+    const servers = rawServers as Record<string, unknown>
+    if (unwrapIfOrphaned(servers).length === 0) return true
+    try {
       writePrivateMcpFile(file, JSON.stringify({ ...doc, mcpServers: servers }, null, 2) + '\n')
     } catch {
-      /* best effort */
+      return false // real I/O error: keep the hook for a later retry
     }
-  }
+    return true
+  }, { file })
 }
 
 /**
@@ -268,12 +293,24 @@ export function syncStandaloneSchemaDoctor(
   targets: readonly string[],
   opts: StandaloneDoctorOptions,
 ): void {
+  const stillPending: Array<() => boolean> = []
+  const pendingFiles = new Set<string>()
   if (state.doctorRestores) {
-    for (const undo of state.doctorRestores) undo()
+    for (const undo of state.doctorRestores) {
+      if (undo() === false) {
+        stillPending.push(undo)
+        const file = (undo as DoctorRestore).file
+        if (file !== undefined) pendingFiles.add(file)
+      }
+    }
   }
-  state.doctorRestores = []
+  state.doctorRestores = stillPending
   if (!opts.enabled) {
-    for (const file of targets) makeStandaloneRestore(file)()
+    for (const file of targets) {
+      if (pendingFiles.has(file)) continue
+      const undo = makeStandaloneRestore(file)
+      if (undo() === false) { pendingFiles.add(file); state.doctorRestores.push(undo) }
+    }
     return
   }
   if (!existsSync(opts.shimScript)) return
@@ -296,7 +333,7 @@ export function syncStandaloneSchemaDoctor(
           opts.log?.('[mcp] dropped stale agy tool state for: ' + cleared.join(','))
         }
       }
-      state.doctorRestores.push(makeStandaloneRestore(file))
+      if (!pendingFiles.has(file)) { pendingFiles.add(file); state.doctorRestores.push(makeStandaloneRestore(file)) }
     } catch {
       /* best effort: leave unreadable/invalid user registries untouched */
     }
@@ -332,66 +369,121 @@ export interface RegistryRestoreInput {
  * alone; when it does, drop our key (and the schema-doctor wrappers, once no
  * bridge entry remains) instead of rolling the whole file back.
  */
-export function makeRegistryRestore(input: RegistryRestoreInput): () => void {
+function removeRegistryFile(file: string): boolean {
+  try {
+    unlinkSync(file)
+    return true
+  } catch (err) {
+    return isEnoentError(err) // already gone is success; EBUSY/EACCES is not
+  }
+}
+
+function extractServerOwner(entry: unknown): { token?: string; pid?: string } {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return {}
+  const env = (entry as { env?: unknown }).env
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return {}
+  const envObj = env as Record<string, unknown>
+  const token = typeof envObj.DSH_MCP_TOKEN === 'string' ? envObj.DSH_MCP_TOKEN : undefined
+  const pid = typeof envObj.DSH_MCP_PID === 'string' ? envObj.DSH_MCP_PID : undefined
+  return { ...(token !== undefined ? { token } : {}), ...(pid !== undefined ? { pid } : {}) }
+}
+
+function sameBridgeEntryOwner(writtenBytes: string, key: string, liveEntry: unknown): boolean {
+  let expectedEntry: unknown
+  try {
+    const parsed = JSON.parse(writtenBytes) as { mcpServers?: Record<string, unknown> }
+    expectedEntry = parsed?.mcpServers?.[key]
+  } catch {
+    return true
+  }
+  const expected = extractServerOwner(expectedEntry)
+  const live = extractServerOwner(liveEntry)
+  return live.token === expected.token && live.pid === expected.pid
+}
+
+/** True when `file` currently holds any bridge entry belonging to `port`. */
+export function hasRegistryEntryForPort(file: string, port: number): boolean {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return false
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  const servers = (parsed as { mcpServers?: unknown }).mcpServers
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return false
+  return Object.keys(servers).some((k) => matchesBridgeServerKey(k, port))
+}
+
+export function makeRegistryRestore(input: RegistryRestoreInput): () => boolean {
   const { file, key, previous, writtenBytes } = input
   return () => {
+    let current: string
     try {
-      let current: string | null = null
-      try {
-        if (existsSync(file)) current = readFileSync(file, 'utf8')
-      } catch {
-        current = null
-      }
-      if (current === null) return // file vanished: nothing of ours remains
+      current = readFileSync(file, 'utf8')
+    } catch (err) {
+      // File vanished: nothing of ours remains. A real I/O error (EBUSY/EACCES)
+      // must be reported so the caller retains this hook and retries.
+      return isEnoentError(err)
+    }
+    try {
       if (current !== writtenBytes) {
-        let live: Record<string, unknown> = {}
+        let v: unknown
         try {
-          const v = JSON.parse(current)
-          if (v && typeof v === 'object') live = v as Record<string, unknown>
+          v = JSON.parse(current)
         } catch {
-          return // unparseable: don't touch the file
+          return true // unparseable: don't touch the file
         }
-        const liveServers = (live.mcpServers && typeof live.mcpServers === 'object' ? live.mcpServers : {}) as Record<string, unknown>
-        if (!(key in liveServers)) return
+        if (!v || typeof v !== 'object' || Array.isArray(v)) return true
+        const live = v as Record<string, unknown>
+        const raw = live.mcpServers
+        if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) return true
+        const liveServers = (raw ?? {}) as Record<string, unknown>
+        if (!(key in liveServers)) return true
+        if (!sameBridgeEntryOwner(writtenBytes, key, liveServers[key])) return true
         delete liveServers[key]
         unwrapIfOrphaned(liveServers)
         const emptyRegistry = Object.keys(liveServers).length === 0
         const nothingElse = Object.keys(live).every((k) => k === 'mcpServers')
         if (emptyRegistry && nothingElse) {
           // Nothing but empty bookkeeping is left: don't keep a file behind.
-          try {
-            unlinkSync(file)
-          } catch {
-            /* best effort */
-          }
-          return
+          return removeRegistryFile(file)
         }
         writePrivateMcpFile(file, JSON.stringify({ ...live, mcpServers: liveServers }, null, 2) + '\n')
-        return
+        return true
       }
-      let parsed: Record<string, unknown> = {}
+      let pv: unknown
       try {
-        const v = JSON.parse(current)
-        if (v && typeof v === 'object') parsed = v as Record<string, unknown>
+        pv = JSON.parse(current)
       } catch {
-        return // unparseable: assume our entry is gone, don't touch the file
+        return true // unparseable: assume our entry is gone, don't touch the file
       }
-      const curServers = (parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}) as Record<string, unknown>
-      if (!(key in curServers)) return
+      if (!pv || typeof pv !== 'object' || Array.isArray(pv)) return true
+      const parsed = pv as Record<string, unknown>
+      const raw = parsed.mcpServers
+      if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) return true
+      const curServers = (raw ?? {}) as Record<string, unknown>
+      if (!(key in curServers)) return true
       if (previous === null) {
         delete curServers[key]
         unwrapIfOrphaned(curServers)
         if (Object.keys(curServers).length === 0) {
           // We created the file and no other servers remain: remove it.
-          unlinkSync(file)
-        } else {
-          writePrivateMcpFile(file, JSON.stringify({ ...parsed, mcpServers: curServers }, null, 2) + '\n')
+          return removeRegistryFile(file)
         }
+        writePrivateMcpFile(file, JSON.stringify({ ...parsed, mcpServers: curServers }, null, 2) + '\n')
       } else {
         writePrivateMcpFile(file, previous)
       }
+      return true
     } catch {
-      /* best effort */
+      return false // real write error: keep the hook for a later retry
     }
   }
 }

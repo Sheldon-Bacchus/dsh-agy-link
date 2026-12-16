@@ -26,6 +26,7 @@ import { conversationsDirFor, diffConversations, snapshotConversations, type Dir
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import { StreamJsonParser } from '../host/parser.ts'
+import type { AttemptFailure } from './failure.ts'
 import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import {
   buildStreamInputLine,
@@ -124,6 +125,8 @@ export interface AttemptAcpDeps {
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
   /** Optional pre-stream ACP failure hook so fail-closed guards preserve the root error. */
   onAcpPreStreamFailure?: (reason: string) => void
+  /** Classified pre-stream ACP failure (code, message, retry hint) for fail-closed guards. */
+  onAcpPreStreamFailureDetail?: (failure: AttemptFailure) => void
   /** Bind a persistent ACP process MCP route to the active step route for one turn. */
   bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   /** Feed live models advertised by ACP session open responses into ModelCatalog. */
@@ -542,4 +545,3 @@ export function persistBindingOnResult(
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })
 }
-

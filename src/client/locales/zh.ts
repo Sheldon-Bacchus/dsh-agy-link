@@ -279,7 +279,7 @@ export const zh = {
   'config.mcpConfigScopeGlobal': '全局',
   'config.mcpConfigScopeWorkspace': '工作区',
   'config.mcpConfigScopeBoth': '全局+工作区',
-  'config.mcpBridgeDesc': '默认关闭。把 DSH 工具通过 MCP 暴露给 agy（仅开桥本身不会删掉 AGY 内置工具；需配合「全部工具」并关闭「AGY 原生子代理与内置工具」才能单边约束走 DSH）。下个会话生效。',
+  'config.mcpBridgeDesc': '内置配置默认开启（将 mcpBridge 设为 false 可关闭）。把 DSH 工具通过 MCP 暴露给 agy（仅开桥本身不会删掉 AGY 内置工具；需配合「全部工具」并关闭「AGY 原生子代理与内置工具」才能单边约束走 DSH）。下个会话生效。',
   'config.agent': '默认自定义 Agent (--agent)',
   'config.agentDesc': '指定 Markdown 自定义 Agent 名称，留空使用 agy 默认行为',
   'config.agentPlaceholder': '输入 agent 名称（留空默认）',

@@ -43,11 +43,11 @@ test('/config validates permissionMode enum and registerBridgeMcpConfig is idemp
   try {
     const bridge = await startMcpBridge({ bridgeScript: 'fake-bridge.mjs', tools: () => undefined, allowlist: () => '' })
     const cfgFile = join(dir, 'mcp_config.json')
-    const state = { bridge, restores: [] as Array<() => void> }
+    const state = { bridge, restores: [] as Array<() => boolean> }
     registerBridgeMcpConfig(state, cfgFile)
     registerBridgeMcpConfig(state, cfgFile)
     assert.equal(state.restores.length, 1, 'registerBridgeMcpConfig must not duplicate restores for the same file')
-    teardownBridgeState(state)
+    await teardownBridgeState(state)
     assert.equal(state.bridge, null)
     assert.equal(state.restores.length, 0)
   } finally {

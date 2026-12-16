@@ -1,4 +1,5 @@
 // Session restore & mode/model/effort configuration helpers for AcpProcess.
+import { createHash } from 'node:crypto'
 import { looksLikeAuthFailure, sleepWithAbort, type PermissionMode } from '../../common/types.ts'
 import type { AccountPlanTier } from '../../common/pool-types.ts'
 
@@ -28,6 +29,38 @@ export interface AcpStdioMcpServer {
   command: string
   args: string[]
   env: Array<{ name: string; value: string }>
+}
+
+function normalizeMcpServers(servers: readonly AcpStdioMcpServer[] | undefined) {
+  return (servers ?? []).map((s) => ({
+    name: s.name,
+    command: s.command,
+    args: [...s.args],
+    env: s.env
+      .filter((e) => e.name !== 'DSH_MCP_ROUTE')
+      .map((e) => [e.name, e.value] as const)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+  }))
+}
+
+/** Deterministic signature of the MCP server list a session was opened with. */
+export function mcpServersSignature(servers: readonly AcpStdioMcpServer[] | undefined): string {
+  return createHash('sha256').update(JSON.stringify(normalizeMcpServers(servers))).digest('hex').slice(0, 16)
+}
+
+/**
+ * Deterministic process-pool tag for the MCP configuration an ACP process is
+ * started with. The per-turn `DSH_MCP_ROUTE` is excluded: routes are rebound
+ * to a live process without restarting it, so they must not fork the pool.
+ */
+export function mcpProcessTag(
+  cfg: { mcpBridge: boolean; mcpConfigScope: string },
+  servers: readonly AcpStdioMcpServer[] | undefined,
+  bridgeEndpointId?: string,
+): string {
+  const base = { bridge: cfg.mcpBridge === true, scope: cfg.mcpConfigScope, servers: normalizeMcpServers(servers) }
+  const payload = JSON.stringify(bridgeEndpointId === undefined ? base : { ...base, bridgeId: bridgeEndpointId })
+  return createHash('sha256').update(payload).digest('hex').slice(0, 16)
 }
 
 export interface AcpOpenSessionResult {

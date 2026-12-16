@@ -24,6 +24,7 @@ import {
   AcpRpcError,
   applyAcpSessionConfig,
   forkAcpSession,
+  mcpServersSignature,
   restoreAcpSession,
   type AcpOpenSessionResult,
   type AcpProcessOptions,
@@ -35,7 +36,7 @@ import {
 export { AcpRpcError } from './session-ops.ts'
 export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
-import { AcpSessionHandoffError, ClosingSessionGuard, confirmSessionClose, DEFAULT_HANDOFF_EXIT_MS, SessionClaimLock, waitExitOnEmitter, waitPromptSettledOnEmitter } from './session-handoff.ts'
+import { AcpSessionHandoffError, closeStaleMcpSession, ClosingSessionGuard, confirmSessionClose, DEFAULT_HANDOFF_EXIT_MS, SessionClaimLock, waitExitOnEmitter, waitPromptSettledOnEmitter } from './session-handoff.ts'
 
 /** Absolute stderr kept per process; older bytes are dropped from the front. */
 const STDERR_MAX_CHARS = 256 * 1024
@@ -60,6 +61,7 @@ export class AcpProcess extends EventEmitter {
   private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
   private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
   private readonly openSessions = new Set<string>()
+  private readonly sessionMcpSignatures = new Map<string, string>() // MCP server-set signature per open session.
   private readonly closing = new ClosingSessionGuard()
   private readonly openClaim = new SessionClaimLock()
   // Last applied mode/model/effort per session (`set_config_option` is not idempotent, #167).
@@ -221,7 +223,7 @@ export class AcpProcess extends EventEmitter {
         p.cleanup?.()
         p.reject(err)
       }
-      this.pending.clear(); this.openSessions.clear(); this.closing.clearAll()
+      this.pending.clear(); this.openSessions.clear(); this.sessionMcpSignatures.clear(); this.closing.clearAll()
       this.sessionConfigs.clear(); this.sessionModels.clear(); this.modelLabels.clear(); this.sessionCurrentModels.clear()
       this.emit('rpc-settled', '')
       emitExit(code, sig)
@@ -449,12 +451,17 @@ export class AcpProcess extends EventEmitter {
     let sid = ''
     let status: AcpSessionOpenStatus = 'created'
     let resumeFailed = false
+    const nextMcpSig = mcpServersSignature(opts.mcpServers)
     if (opts.resumeId) {
       if (this.closing.isClosing(opts.resumeId) && this.openSessions.has(opts.resumeId)) {
         throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} is quarantined after an unresolved close on pid=${this.pid ?? '?'}`)
       }
-      if (this.openSessions.has(opts.resumeId)) { sid = opts.resumeId; status = 'cached' }
-      else {
+      if (this.openSessions.has(opts.resumeId) && this.sessionMcpSignatures.get(opts.resumeId) === nextMcpSig) {
+        sid = opts.resumeId; status = 'cached'
+      } else {
+        // A cached session created with a different MCP server set is closed cleanly
+        // so agy drops the old MCP servers before restore/new re-opens it.
+        await closeStaleMcpSession(this, opts.resumeId, opts.signal, this.openSessions.has(opts.resumeId))
         const restored = await restoreAcpSession(this.sessionOpsHost(), opts.resumeId, opts.cwd, opts.addDirs, opts.signal, opts.mcpServers)
         if (restored !== null) { sid = restored.sessionId; status = restored.status }
         else resumeFailed = true
@@ -474,6 +481,7 @@ export class AcpProcess extends EventEmitter {
     }
     if (status !== 'cached') this.closing.clearTombstone(sid)
     this.openSessions.add(sid)
+    this.sessionMcpSignatures.set(sid, nextMcpSig)
     const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
     const prevConfig = this.sessionConfigs.get(sid) ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(sid), this.sessionModels.get(sid), reqModel, reqEffort)
     const nextConfig = await applyAcpSessionConfig(this.sessionOpsHost(), sid, prevConfig, { mode: opts.mode ?? this.opts.permissionMode, model: reqModel, effort: reqEffort }, opts.signal)
@@ -501,6 +509,7 @@ export class AcpProcess extends EventEmitter {
     const forked = await forkAcpSession(this.sessionOpsHost(), opts)
     if (!forked) return null
     this.openSessions.add(forked.sessionId)
+    this.sessionMcpSignatures.set(forked.sessionId, mcpServersSignature(opts.mcpServers))
     return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
@@ -533,6 +542,7 @@ export class AcpProcess extends EventEmitter {
 
   private clearSessionState(sessionId: string): void {
     this.openSessions.delete(sessionId); this.sessionConfigs.delete(sessionId)
+    this.sessionMcpSignatures.delete(sessionId)
     this.sessionModels.delete(sessionId); this.sessionCurrentModels.delete(sessionId)
     this.rebuiltSessions.delete(sessionId); this.sessionListeners.delete(sessionId)
     this.permissionHandlers.delete(sessionId); this.permissionDeniers.delete(sessionId)

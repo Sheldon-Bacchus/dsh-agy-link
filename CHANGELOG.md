@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.171-local.2 (2026-12-16)
+
+- **Fix(bridge,registry): harden restore error handling and config overwrite refusal:** Distinguish `ENOENT` from real I/O errors during registry/schema-doctor restores (`isEnoentError`), retain failed restore hooks across sync/teardown for retry with per-file doctor deduplication, and refuse to overwrite unreadable/malformed existing MCP config files (`writeMcpConfigWithStatus`).
+- **Fix(acp): isolate pooled ACP processes and sessions by MCP configuration:** Include deterministic `mcpTag` (`mcpProcessTag`) in `AcpSessionPool` keys, evict cached processes via `evictForMcpChange` on MCP config changes, and close stale cached sessions (`closeStaleMcpSession`) before re-opening with changed `mcpServers`.
+- **Fix(bridge,schema): enforce `toolbox` inner-tool policy and scope `arguments` promotion:** Validate trimmed `toolbox` `action: "call"` inner tools against `allows()` before initial and retry dispatch (including `wait_agent` clamping), and restrict `shouldPromoteUntypedObject` to `toolbox.arguments`.
+- **Fix(acp,provider,docs): tighten fail-closed ACP MCP guard and sync defaults copy:** Fail closed when `mcpBridge && mcpConfigScope === 'acp'` has no constructible server (`services-wiring.ts`), preserve classified `LlmError` code and `providerRetryAfterMs` across empty-ACP CLI fallback gates, and align `config.mcpBridgeDesc` / `docs/CONFIGURATION.md` with bundle defaults.
+
 ## 0.6.171-local.1 (2026-12-16)
 
 - **Rebase onto upstream `0.6.171` (`dffc0d9`):** Retains all upstream concurrency/lifecycle fixes (including `runSerializedPtc` `acquired` lock fix, `SessionClaimLock`, `AcpProcess.close()`, `PrimaryIdentityTransientError`, and Windows Markdown path normalization).

@@ -9,6 +9,7 @@ import {
   type AttemptSlot,
 } from './attempt.ts'
 import { acpFallbackBlockDetail } from './attempt-settings.ts'
+import type { AttemptFailure } from './failure.ts'
 
 /**
  * Try running an attempt on ACP before allocating any CLI recorder/process.
@@ -31,13 +32,24 @@ export async function tryRunAcpAttempt(
   const effectiveTransport = attemptInput.transport ?? attemptInput.cfg.transport
   let acpFailureReason: string | undefined
   let acpFailureCode: LlmError['code'] | undefined
+  let acpFailureDetail: AttemptFailure | undefined
+  let acpRetryAfterMs: number | undefined
   if (effectiveTransport === 'acp' && deps.runAcp && !attemptInput.jsonSchema && (!effectiveAgySettings || acpCoversSettings)) {
     const acpDeps: AttemptDeps = {
       ...deps,
       onAcpPreStreamFailure: (reason: string) => { acpFailureReason = reason; deps.onAcpPreStreamFailure?.(reason) },
+      onAcpPreStreamFailureDetail: (failure: AttemptFailure) => {
+        acpFailureDetail = failure
+        acpRetryAfterMs = failure.retryAfterMs
+        deps.onAcpPreStreamFailureDetail?.(failure)
+      },
     }
     const acpRec = await deps.runAcp(acpDeps, attemptInput, slot).catch((err: unknown) => {
-      if (err instanceof LlmError) acpFailureCode = err.code
+      if (err instanceof LlmError) {
+        acpFailureCode = err.code
+        const retry = err.failure.providerRetryAfterMs
+        if (typeof retry === 'number' && Number.isFinite(retry) && retry > 0) acpRetryAfterMs = retry
+      }
       acpFailureReason = err instanceof Error ? err.message : String(err)
       return null
     })
@@ -51,17 +63,21 @@ export async function tryRunAcpAttempt(
   if (requiresAcpBridge) {
     slot.releaseOnce()
     deps.clearInFlightPrompt(attemptInput.sessionKey, attemptInput.prompt)
+    const acpFailureReasonDetail = acpFailureReason ?? (acpFailureDetail?.message?.trim() ? acpFailureDetail.message.trim() : undefined)
     const detail = acpFallbackBlockDetail({
       ...(attemptInput.jsonSchema ? { jsonSchema: attemptInput.jsonSchema } : {}),
       ...(effectiveAgySettings ? { effectiveAgySettings } : {}),
       acpCoversSettings,
       effectiveTransport,
       hasRunAcp: Boolean(deps.runAcp),
-      ...(acpFailureReason ? { acpFailureReason } : {}),
+      ...(acpFailureReasonDetail ? { acpFailureReason: acpFailureReasonDetail } : {}),
     })
     throw new LlmError(
       `ACP session failed before streaming${detail ? ` (${detail})` : ''}; refusing silent fallback to CLI -p because mcpConfigScope="acp" with mcpBridge=true would drop all DSH MCP tools. Retry or switch mcpConfigScope to global/workspace.`,
-      acpFailureCode ?? Err.PROCESS_EXIT,
+      acpFailureDetail?.code ?? acpFailureCode ?? Err.PROCESS_EXIT,
+      acpRetryAfterMs !== undefined && Number.isFinite(acpRetryAfterMs) && acpRetryAfterMs > 0
+        ? { providerRetryAfterMs: acpRetryAfterMs }
+        : undefined,
     )
   }
   return null

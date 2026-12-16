@@ -279,7 +279,7 @@ export const ptBR: AgyDictionary = {
   'config.mcpConfigScopeGlobal': 'Global',
   'config.mcpConfigScopeWorkspace': 'Workspace',
   'config.mcpConfigScopeBoth': 'Global + Workspace',
-  'config.mcpBridgeDesc': 'Desativado por padrão. Expõe ferramentas DSH ao agy via MCP (ativar a ponte sozinha não remove ferramentas nativas do AGY; use «Todas» e desative «Subagentes e ferramentas nativas do AGY» para execução unilateral). Vale na próxima sessão.',
+  'config.mcpBridgeDesc': 'Ativado por padrão no perfil de plugin incluído (defina mcpBridge como false para desativar). Expõe ferramentas DSH ao agy via MCP (ativar a ponte sozinha não remove ferramentas nativas do AGY; use «Todas» e desative «Subagentes e ferramentas nativas do AGY» para execução unilateral). Vale na próxima sessão.',
   'config.agent': 'Agente personalizado (--agent)',
   'config.agentDesc': 'Nome do agente Markdown personalizado; deixe em branco para usar o padrão',
   'config.agentPlaceholder': 'Nome do agente (vazio = padrão)',

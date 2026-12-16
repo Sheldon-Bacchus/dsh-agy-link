@@ -288,8 +288,9 @@ export async function finishAcpAttempt(opts: {
   proc: AcpProcess
   sid: string
   result: AcpPromptOutcome
+  releaseGuards?: () => void
 }): Promise<void> {
-  const { pool, deps, input, recorder, slot, proc, sid, result } = opts
+  const { pool, deps, input, recorder, slot, proc, sid, result, releaseGuards } = opts
   const { sessionKey } = input
   try {
     await settleAcpOutcome({
@@ -340,6 +341,7 @@ export async function finishAcpAttempt(opts: {
       })
     }
     result.releaseHoldPin?.()
+    releaseGuards?.()
   }
 }
 
@@ -468,27 +470,41 @@ export async function settleDispatchedAcpAttempt(opts: {
   sid: string
   started: 'stream' | 'done' | 'timeout'
   promptPromise: Promise<AcpPromptOutcome>
+  releaseGuards?: () => void
 }): Promise<RunRecording | null> {
-  const { pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise } = opts
+  const { pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise, releaseGuards } = opts
   const { sessionKey } = input
   if (started === 'done') {
-    const result = await promptPromise
+    let result: AcpPromptOutcome
+    try {
+      result = await promptPromise
+    } catch (err) {
+      releaseGuards?.()
+      throw err
+    }
     // A turn that never emitted anything and then failed is a dead transport,
     // not a model answer. Drop the bad process and let the caller re-run the
     // same prompt over the CLI instead of surfacing a fake empty reply.
     if (result.failure !== null && shouldRetryEmptyAcpOnCli(input, result)) {
-      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring process and retrying over CLI -p`)
+      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring process; falling back to CLI -p if permitted`)
+      // Preserve the classified failure for fail-closed gates (mcpConfigScope=acp).
+      deps.onAcpPreStreamFailureDetail?.(result.failure)
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)
       recorder.rec.settle(result.failure)
       pool.retireProcess(proc, 'empty-fallback')
+      releaseGuards?.()
       // Keep the slot held: the CLI re-run is the same turn and must read the
       // same account. releaseOnce() in the caller is the single release point.
       return null
     }
     handoff?.onFirstEvent()
-    retirePoisonedProc(pool, proc, sid, result)
-    await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
+    try {
+      retirePoisonedProc(pool, proc, sid, result)
+      await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result, ...(releaseGuards ? { releaseGuards } : {}) })
+    } finally {
+      releaseGuards?.()
+    }
     return recorder.rec
   }
 
@@ -496,7 +512,7 @@ export async function settleDispatchedAcpAttempt(opts: {
   void promptPromise
     .then((result) => {
       retirePoisonedProc(pool, proc, sid, result)
-      return finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
+      return finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result, ...(releaseGuards ? { releaseGuards } : {}) })
     })
     .catch((e: unknown) => {
       recorder.stop()
@@ -504,6 +520,9 @@ export async function settleDispatchedAcpAttempt(opts: {
       slot.releaseOnce()
       deps.clearInFlightPrompt(sessionKey, input.prompt)
       recorder.rec.settle({ kind: 'error', code: Err.AGY_ERROR, message: String(e) })
+    })
+    .finally(() => {
+      releaseGuards?.()
     })
   return recorder.rec
 }

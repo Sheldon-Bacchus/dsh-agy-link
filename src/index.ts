@@ -77,6 +77,12 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     quotaPoller.sync()
     handleRoutingConfigChange(services, key, value)
     bridgeState.bridge?.noteToolsChanged()
+    const cfg = getConfig()
+    if (key === 'enabled' || key === 'mcpConfigScope' || key === 'mcpBridge'
+      || (cfg.mcpBridge && (key === 'mcpConfigPath' || key === 'workspaceRoot' || key === 'mcpSchemaDoctor'))) {
+      const evicted = acpPool.evictForMcpChange?.(key === 'enabled' ? 'plugin-enabled-change' : 'mcp-scope-change') ?? 0
+      if (evicted > 0) log('mcp config changed; evicted/drained ' + evicted + ' ACP process(es)')
+    }
   }
 
   services.hostDir = fileURLToPath(new URL('.', import.meta.url))

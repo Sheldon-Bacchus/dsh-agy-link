@@ -80,3 +80,37 @@ export interface RetainedSession {
   sessionKey: string
   count: number
 }
+
+export interface AcpAcquireRequest {
+  bin: string
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  sessionKey?: string
+  accountId?: string
+  mode: PermissionMode
+  sandbox: boolean
+  agent: string
+  addDirs?: readonly string[]
+  preemptAutoUpdate?: boolean
+  expectedEmail?: string
+  expectedIsolated?: boolean
+  usesSharedSlot?: boolean
+  settingsTag?: string
+  mcpTag?: string
+}
+
+export type AcpPoolStatus = {
+  activeProcesses: number
+  sessions: number
+  keys: readonly string[]
+  drainingProcesses: number
+  drainingKeys: readonly string[]
+  /** `agy acp` children this host spawned that the pool no longer owns. */
+  strayProcesses: number
+  strayPids: readonly number[]
+  /** Total strays killed since pool creation. */
+  reapedStrays: number
+  slotOverwriteDetectedCount: number
+  lastSlotRecoveryAt: number | null
+  availableCommands?: readonly import('./protocol.ts').AvailableCommand[]
+}

@@ -408,3 +408,22 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
   }
   return holders.length
 }
+
+export interface McpStaleCloseHost {
+  readonly pid: number | null
+  closeSessionConfirmed(sessionId: string, timeoutMs?: number, signal?: AbortSignal): Promise<boolean>
+}
+
+/** Close a cached session opened with a different MCP server set before re-opening it. */
+export async function closeStaleMcpSession(
+  host: McpStaleCloseHost,
+  resumeId: string,
+  signal: AbortSignal | undefined,
+  cached: boolean,
+): Promise<void> {
+  if (!cached) return
+  const closed = await host.closeSessionConfirmed(resumeId, undefined, signal)
+  if (!closed) {
+    throw new AcpSessionHandoffError(`ACP session ${resumeId} could not be closed after an MCP config change on pid=${host.pid ?? '?'}`)
+  }
+}

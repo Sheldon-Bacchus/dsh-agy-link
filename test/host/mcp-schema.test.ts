@@ -473,3 +473,37 @@ describe('toolbox & wait_agent schema hardening', () => {
     assert.equal(tighterTm.default, 10_000)
   })
 })
+
+describe('P2-3: untyped arguments promotion is scoped to toolbox', () => {
+  it('does not rewrite a generic arguments property based on its description, but promotes toolbox arguments', () => {
+    const generic = sanitizeMcpSchema({
+      type: 'object',
+      properties: { arguments: { description: 'The argument object for the tool' } },
+    }, 'other_tool')
+    const genericArgs = (generic.properties as Record<string, Record<string, unknown>>).arguments!
+    assert.equal(genericArgs.type, undefined)
+    assert.equal(genericArgs.additionalProperties, undefined)
+    assert.equal(genericArgs.description, 'The argument object for the tool')
+
+    const untyped = sanitizeMcpSchema({
+      type: 'object',
+      properties: { arguments: { description: 'The argument object for the tool' } },
+    })
+    assert.equal((untyped.properties as Record<string, Record<string, unknown>>).arguments!.type, undefined)
+
+    const toolbox = sanitizeMcpSchema({
+      type: 'object',
+      properties: { arguments: { description: 'Only for action call: the argument object that tool declares.' } },
+    }, 'toolbox')
+    const toolboxArgs = (toolbox.properties as Record<string, Record<string, unknown>>).arguments!
+    assert.equal(toolboxArgs.type, 'object')
+    assert.equal(toolboxArgs.additionalProperties, true)
+
+    // A sibling untyped property on toolbox is still not promoted.
+    const sibling = sanitizeMcpSchema({
+      type: 'object',
+      properties: { payload: { description: 'The argument object for the tool' } },
+    }, 'toolbox')
+    assert.equal((sibling.properties as Record<string, Record<string, unknown>>).payload!.type, undefined)
+  })
+})

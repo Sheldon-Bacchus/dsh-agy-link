@@ -29,7 +29,7 @@ import { AcpBannerGate } from './banner-gate.ts'
 import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
-import type { AcpStdioMcpServer } from './session-ops.ts'
+import { mcpProcessTag, type AcpStdioMcpServer } from './session-ops.ts'
 import { buildEmptyAcpTurnMessage, buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
@@ -392,6 +392,52 @@ async function runAcpPrompt(opts: {
   }
 }
 
+async function openAndPrepareAcpSession(opts: {
+  pool: AcpSessionPool
+  deps: AttemptDeps
+  input: AttemptInput
+  proc: AcpProcess
+  env: NodeJS.ProcessEnv
+  mcpServers?: readonly AcpStdioMcpServer[]
+  onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void
+}): Promise<{ sid: string; prompt: string; openedStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt' }> {
+  const { pool, deps, input, proc, env, mcpServers, onSessionOpened } = opts
+  const { cfg, account, workspaceRoot } = input
+  const mergedSessionDirs = mergeAddDirs(input.addDirs, cfg.addDirs)
+  const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
+  // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
+  const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
+  const openOwned = async () => {
+    if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
+      await pool.releaseSessionOwnership(resumeId, proc, input.signal)
+    }
+    const opened = await proc.openSession({
+      cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
+      model: resolveModelSlug(input.activeModel || cfg.defaultModel),
+      ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
+      ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+    onSessionOpened?.(proc, opened.sessionId, env)
+    return opened
+  }
+  const opened = resumeId && typeof pool.withSessionClaim === 'function'
+    ? await pool.withSessionClaim(resumeId, input.signal, openOwned)
+    : await openOwned()
+  let sid = opened.sessionId
+  let prompt = input.prompt
+  const openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
+  if (opened.resumeFailed) {
+    const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
+    sid = rebuilt.sid; onSessionOpened?.(proc, sid, env); prompt = rebuilt.prompt
+  }
+  const verifiedTier = opened.planTier ?? proc.observedPlanTier
+  if (account && verifiedTier !== undefined) deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
+  const acpModels = Array.isArray(proc.advertisedModels) && proc.advertisedModels.length > 0 ? proc.advertisedModels : proc.advertisedModelIds
+  if (Array.isArray(acpModels) && acpModels.length > 0) deps.onAcpModels?.(acpModels, account?.id)
+  return { sid, prompt, openedStatus }
+}
+
 /**
  * Open or resume an ACP session and fall back cleanly (`null`, keeping `slot`
  * held) on pre-stream failures. Once the session is ready, stream the prompt in
@@ -404,111 +450,64 @@ export async function runAcpAttempt(
   slot: AttemptSlot,
   mcpServers?: readonly AcpStdioMcpServer[],
   onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void,
+  mcpBridgeId?: string,
 ): Promise<RunRecording | null> {
   const { cfg, account, sessionKey, workspaceRoot } = input
-  if (input.signal?.aborted) {
-    return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted before ACP session opened')
-  }
+  if (input.signal?.aborted) return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted before ACP session opened')
   if (account && account.dir) {
     ensureIsolatedKeychain(account.dir)
     if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
   }
-  const env = buildAgyEnv({
-    ...(account === undefined ? {} : { account }),
-    cfg,
-    ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
-    telemetryFlags: cfg.disableTelemetry,
-  })
-  if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
-  else delete env.DSH_MCP_ROUTE
+  const env = buildAgyEnv({ ...(account === undefined ? {} : { account }), cfg, ...(sessionKey === '' ? {} : { sessionId: sessionKey }), telemetryFlags: cfg.disableTelemetry })
+  if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute; else delete env.DSH_MCP_ROUTE
   // Persist orchestrator seats and/or `useG1Credits` into `<home>/.gemini/antigravity-cli/settings.json` (#204).
   const prep = prepareOrchestratorSettingsForAcp({
-    cfg, activeModel: input.activeModel, account,
-    skipOrchestrator: input.isAux,
-    ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
-    ...(deps.log === undefined ? {} : { log: deps.log }),
+    cfg, activeModel: input.activeModel, account, skipOrchestrator: input.isAux,
+    ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }), ...(deps.log === undefined ? {} : { log: deps.log }),
   })
   if (!prep.ok) { deps.onAcpPreStreamFailure?.('settings sync ' + prep.reason); return null }
   const settingsTag = prep.settingsTag
   if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
     const fresh = await raceAbort(deps.ensureFreshToken(account), input.signal, 'aborted').catch(() => false)
-    if (input.signal?.aborted) {
-      return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted during token pre-flight')
-    }
+    if (input.signal?.aborted) return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted during token pre-flight')
     if (!fresh) deps.log?.('acp: token pre-flight for ' + account.id + ' could not be refreshed')
   }
   let proc!: AcpProcess
-  let sid = ''
-  let prompt = input.prompt
+  let sid = '', prompt = input.prompt
   let openedStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt' = 'created'
   let agyVer = deps.agyVersion?.() ?? null
   if (process.platform === 'win32' && account?.dir && !account.systemHome && agyVer === null && deps.resolveAgyVersion) {
     agyVer = await raceAbort(deps.resolveAgyVersion(), input.signal, 'aborted').catch(() => null)
   }
-  const usesSharedSlot =
-    !isGeminiKeyAccountId(account?.id)
-    && process.platform === 'win32'
-    && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer))
+  const usesSharedSlot = !isGeminiKeyAccountId(account?.id) && process.platform === 'win32' && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer))
   // Gate 2 allows one self-heal on wrong-account mismatch, plus one retry after pre-stream auth refresh.
-  let identityRetried = false
-  let authRetried = false
-  let unbindRoute: (() => void) | undefined
-  const releaseRoute = (): void => { unbindRoute?.(); unbindRoute = undefined }
+  let identityRetried = false, authRetried = false
+  let unbindRoute: (() => void) | undefined, releaseOpening: (() => void) | undefined
+  const releaseGuards = (): void => { unbindRoute?.(); unbindRoute = undefined; releaseOpening?.(); releaseOpening = undefined }
   for (;;) {
     try {
-      const mergedSessionDirs = mergeAddDirs(input.addDirs, cfg.addDirs)
       const procAddDirs = mergeAddDirs(cfg.mediaDir !== '' ? [cfg.mediaDir] : [], cfg.addDirs)
       proc = pool.acquireProcess({
         bin: input.bin, cwd: workspaceRoot, env,
-        ...(sessionKey !== '' && !input.isAux ? { sessionKey } : {}),
-        ...(account ? { accountId: account.id } : {}),
+        ...(sessionKey !== '' && !input.isAux ? { sessionKey } : {}), ...(account ? { accountId: account.id } : {}),
         mode: input.permissionMode, sandbox: input.sandbox ?? cfg.sandbox, agent: (input.agent ?? cfg.agent).trim(),
-        ...(procAddDirs.length > 0 ? { addDirs: procAddDirs } : {}),
-        preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
+        ...(procAddDirs.length > 0 ? { addDirs: procAddDirs } : {}), preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
         ...(account?.email ? { expectedEmail: account.email } : {}),
         ...(account?.dir && !account.systemHome && !isGeminiKeyAccountId(account.id) ? { expectedIsolated: true } : {}),
-        ...(settingsTag === undefined ? {} : { settingsTag }),
-        usesSharedSlot,
+        ...(settingsTag === undefined ? {} : { settingsTag }), usesSharedSlot, mcpTag: mcpProcessTag(cfg, mcpServers, mcpBridgeId),
       })
-      releaseRoute()
+      releaseGuards()
+      releaseOpening = pool.retainOpening?.(proc)
       if (proc.processRoute && input.bridgeRoute && proc.processRoute !== input.bridgeRoute) {
         unbindRoute = deps.bindBridgeRoute?.(proc.processRoute, input.bridgeRoute)
       }
-      const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
-      // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
-      const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
-      const openOwned = async () => {
-        if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
-          await pool.releaseSessionOwnership(resumeId, proc, input.signal)
-        }
-        const opened = await proc.openSession({
-          cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
-          model: resolveModelSlug(input.activeModel || cfg.defaultModel),
-          ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
-          ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
-          ...(input.signal ? { signal: input.signal } : {}),
-        })
-        onSessionOpened?.(proc, opened.sessionId, env)
-        return opened
-      }
-      const opened = resumeId && typeof pool.withSessionClaim === 'function'
-        ? await pool.withSessionClaim(resumeId, input.signal, openOwned)
-        : await openOwned()
-      sid = opened.sessionId
-      openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
-      if (opened.resumeFailed) {
-        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
-        sid = rebuilt.sid
-        onSessionOpened?.(proc, sid, env)
-        prompt = rebuilt.prompt
-      }
-      const verifiedTier = opened.planTier ?? proc.observedPlanTier
-      if (account && verifiedTier !== undefined) deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
-      const acpModels = Array.isArray(proc.advertisedModels) && proc.advertisedModels.length > 0 ? proc.advertisedModels : proc.advertisedModelIds
-      if (Array.isArray(acpModels) && acpModels.length > 0) deps.onAcpModels?.(acpModels, account?.id)
+      ({ sid, prompt, openedStatus } = await openAndPrepareAcpSession({
+        pool, deps, input, proc, env,
+        ...(mcpServers ? { mcpServers } : {}), ...(onSessionOpened ? { onSessionOpened } : {}),
+      }))
       break
     } catch (err) {
-      releaseRoute()
+      releaseGuards()
       const msg = err instanceof Error ? err.message : String(err)
       if (input.signal?.aborted) {
         return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
@@ -553,7 +552,7 @@ export async function runAcpAttempt(
   let gate!: Promise<'stream' | 'done' | 'timeout'>
   try {
     if (input.signal?.aborted) {
-      releaseRoute()
+      releaseGuards()
       proc.cancelSession(sid)
       return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
     }
@@ -586,14 +585,14 @@ export async function runAcpAttempt(
       pool, deps, input, recorder, proc, sid, prompt,
       hasBackgroundWork: pool.isSessionProtected(sid), sessionStatus: openedStatus,
       onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
-    }).finally(releaseRoute)
+    })
     const finishGate = (): void => { clearTimeout(gateTimer); settleGate('done') }
     promptPromise.then(finishGate, finishGate)
   } catch (err) {
-    releaseRoute()
+    releaseGuards()
     throw err
   }
 
   const started = await gate
-  return settleDispatchedAcpAttempt({ pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise })
+  return settleDispatchedAcpAttempt({ pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise, releaseGuards })
 }

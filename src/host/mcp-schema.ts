@@ -310,8 +310,10 @@ function shouldPromoteUntypedObject(propKey: string, prop: Record<string, unknow
   if (prop.type !== undefined) return false
   if (isPlainObj(prop.properties)) return true
   if ('items' in prop || 'enum' in prop || 'anyOf' in prop || 'oneOf' in prop || 'allOf' in prop) return false
-  if (toolName === 'toolbox' && propKey === 'arguments') return true
-  return propKey === 'arguments' && typeof prop.description === 'string' && /\bargument\s+object\b/i.test(prop.description)
+  // Only the toolbox's `arguments` property is an untyped object payload. A
+  // generic property named `arguments` with an "argument object" description
+  // must keep its declared (untyped) contract instead of being rewritten.
+  return toolName === 'toolbox' && propKey === 'arguments'
 }
 
 function clampWaitAgentTimeoutSchema(prop: Record<string, unknown>): Record<string, unknown> {

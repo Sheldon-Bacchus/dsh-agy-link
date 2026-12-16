@@ -404,7 +404,8 @@ export function mountMcpBridgeController(
     const targets = cfg.enabled ? registryTargets(cfg) : []
     pruneBridgeRegistryTargets(targets, log)
     const want = cfg.mcpBridge && cfg.enabled
-    if (!want && bridgeState.bridge !== null) {
+    const pendingRestores = bridgeState.restores.length > 0 || (bridgeState.doctorRestores?.length ?? 0) > 0
+    if (!want && (bridgeState.bridge !== null || pendingRestores)) {
       void teardownBridgeState(bridgeState).then(() => { if (!isDisposed()) applyStandaloneDoctor() })
     } else {
       applyStandaloneDoctor()

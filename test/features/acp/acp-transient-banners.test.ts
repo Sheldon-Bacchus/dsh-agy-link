@@ -181,7 +181,7 @@ test('banner-only transient 401/404/503/504 turn discards the ACP process and re
         const rec = await runAcpAttempt(pool, makeDeps(store, { log: (m) => logs.push(m) }), makeInput(dir), makeSlot())
         assert.equal(rec, null, `banner-only turn should fall back to CLI: ${banner}`)
         assert.equal(proc.closed, true, `broken ACP process must be discarded: ${banner}`)
-        assert.ok(logs.some((m) => m.includes('retrying over CLI -p')), logs.join(' | '))
+        assert.ok(logs.some((m) => m.includes('falling back to CLI -p if permitted')), logs.join(' | '))
       } finally {
         pool.dispose()
       }

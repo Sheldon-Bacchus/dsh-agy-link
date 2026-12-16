@@ -8,7 +8,8 @@ import { resolveConfig } from '../../src/common/config.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
-import { clampBridgeToolArgs } from '../../src/host/mcp-bridge-dispatch.ts'
+import { bridgeToolboxInnerTool, clampBridgeToolArgs, executeBridgeToolCall } from '../../src/host/mcp-bridge-dispatch.ts'
+import { ToolChangeHub } from '../../src/host/tool-change-hub.ts'
 import { resolveCallContext } from '../../src/provider/call-context.ts'
 import { buildPromptPlan } from '../../src/provider/prompt.ts'
 import { purposePolicy } from '../../src/provider/purpose-policy.ts'
@@ -178,5 +179,130 @@ describe('wait_agent bridge filtering and timeout_ms clamping', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('toolbox inner tool policy enforcement', () => {
+  test('clampBridgeToolArgs trims padded toolbox action/tool and bridgeToolboxInnerTool reports the inner tool', () => {
+    assert.equal(bridgeToolboxInnerTool('toolbox', { action: ' call ', tool: ' read ' }), 'read')
+    assert.equal(bridgeToolboxInnerTool('toolbox', { action: 'add', tool: 'read' }), null)
+    assert.equal(bridgeToolboxInnerTool('toolbox', { action: 'call', tool: '   ' }), null)
+    assert.equal(bridgeToolboxInnerTool('other', { action: 'call', tool: 'read' }), null)
+    assert.deepEqual(
+      clampBridgeToolArgs('toolbox', { action: ' call ', tool: ' wait_agent ', arguments: { timeout_ms: 500_000 } }),
+      { action: 'call', tool: 'wait_agent', arguments: { timeout_ms: 105_000 } },
+    )
+  })
+
+  test('executeBridgeToolCall rejects a padded toolbox call to a disallowed inner tool with 403 before executing', async () => {
+    let executed = 0
+    const audits: string[] = []
+    const outcome = await executeBridgeToolCall({
+      svc: {
+        schemas: () => [],
+        execute: async () => { executed += 1; return { results: [] } },
+      },
+      dshName: 'toolbox',
+      args: { action: ' call ', tool: ' wait_agent ', arguments: { timeout_ms: 1_000 } },
+      callId: 'c-1',
+      initialStep: undefined,
+      agent: {},
+      isPtc: false,
+      allows: (name: string) => name !== 'wait_agent',
+      res: {},
+      clientSignal: new AbortController().signal,
+      toolChanges: new ToolChangeHub(),
+      audit: (line: string) => { audits.push(line) },
+    } as never)
+    assert.equal(outcome.status, 403)
+    assert.deepEqual(outcome.body, { error: 'tool not allowed' })
+    assert.equal(executed, 0)
+    assert.ok(audits.includes('denied: toolbox inner tool not allowed'))
+  })
+
+  test('POST /call rejects padded toolbox action/tool targeting hidden wait_agent and allows padded toolbox→read', async (t) => {
+    const steps = new BridgeSteps()
+    const executed: string[] = []
+    let hideWait = true
+    const schemas = [
+      { name: 'read', description: 'Read file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+      { name: 'wait_agent', description: 'Wait', parameters: { type: 'object', properties: { timeout_ms: { type: 'integer' } } } },
+      { name: 'toolbox', description: 'Toolbox', parameters: { type: 'object', properties: { action: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'object' } } } },
+    ]
+    const bridge = await startMcpBridge({
+      bridgeScript: '/unused/bridge.mjs',
+      allowlist: () => '',
+      hideWaitAgent: () => hideWait,
+      resolveStep: (k) => steps.resolve(k),
+      tools: () => ({
+        schemas: () => schemas,
+        execute: async ({ calls }) => {
+          executed.push(calls[0]!.name)
+          return { results: [{ callId: calls[0]!.id, result: { content: [{ type: 'text', text: 'ok' }] } }] }
+        },
+      }),
+    })
+    t.after(() => bridge.close())
+    const agent = { session: { id: 'sess-toolbox-policy' } }
+    const signal = new AbortController().signal
+    steps.capture({ agent, signal, toolSet: { view: () => new Map(schemas.map(s => [s.name, s])) } })
+    const lease = steps.enter(agent, { signal, sessionId: 'sess-toolbox-policy', tools: [{ name: 'run_code', description: 'PTC', parameters: { type: 'object' } }] })!
+    const routeToken = lease.bind('acc-1')
+    t.after(() => lease.close())
+    const call = (args: Record<string, unknown>) => fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bridge.token, 'X-DSH-Route': routeToken },
+      body: JSON.stringify({ dshName: 'toolbox', arguments: args }),
+    })
+    const denied = await call({ action: ' call ', tool: ' wait_agent ', arguments: { timeout_ms: 1_000 } })
+    assert.equal(denied.status, 403)
+    assert.deepEqual(await denied.json(), { error: 'tool not allowed' })
+    assert.deepEqual(executed, [])
+    hideWait = false
+    const allowed = await call({ action: ' call ', tool: ' read ', arguments: { path: 'x' } })
+    assert.equal(allowed.status, 200)
+    assert.deepEqual(executed, ['run_code'])
+  })
+
+  test('executeBridgeToolCall denies the deferred retry when wait_agent policy flips during activation', async () => {
+    let allowWait = true
+    const calls: string[] = []
+    const audits: string[] = []
+    const schemas = [
+      { name: 'toolbox', description: 'Toolbox', parameters: { type: 'object', properties: { action: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'object' } } } },
+      { name: 'wait_agent', description: 'Wait', parameters: { type: 'object', properties: { timeout_ms: { type: 'integer' } } } },
+      { name: 'defer_execute_tool', description: 'Activate a deferred tool', parameters: { type: 'object', properties: { name: { type: 'string' } } } },
+    ]
+    const outcome = await executeBridgeToolCall({
+      svc: {
+        schemas: () => schemas,
+        execute: async ({ calls: batch }: { calls: Array<{ id: string; name: string }> }) => {
+          const c = batch[0]!
+          calls.push(c.name)
+          const result = c.name === 'toolbox'
+            ? (() => {
+                allowWait = false
+                return { isError: true, content: [{ type: 'text', text: 'Tool "wait_agent" is deferred and not yet loaded' }] }
+              })()
+            : { content: [{ type: 'text', text: 'activated' }] }
+          return { results: [{ callId: c.id, result }] }
+        },
+      },
+      dshName: 'toolbox',
+      args: { action: 'call', tool: 'wait_agent', arguments: { timeout_ms: 1_000 } },
+      callId: 'deferred-1',
+      initialStep: undefined,
+      agent: {},
+      isPtc: false,
+      allows: (name: string) => name === 'wait_agent' ? allowWait : true,
+      res: {},
+      clientSignal: new AbortController().signal,
+      toolChanges: new ToolChangeHub(),
+      audit: (line: string) => { audits.push(line) },
+    } as never)
+    assert.deepEqual(outcome, { status: 403, body: { error: 'tool unavailable for this session step' } })
+    assert.deepEqual(calls, ['toolbox', 'defer_execute_tool'])
+    assert.ok(audits.includes('deferred: activating via defer_execute_tool'))
+    assert.equal(audits.some(line => line.startsWith('deferred-retried')), false)
   })
 })

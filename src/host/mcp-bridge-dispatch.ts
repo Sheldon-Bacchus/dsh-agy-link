@@ -111,12 +111,34 @@ function clampWaitAgentRecord(record: Record<string, unknown>): Record<string, u
   return clamped === record.timeout_ms ? record : { ...record, timeout_ms: clamped }
 }
 
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() : undefined
+}
+
+/**
+ * Inner DSH tool targeted by a `toolbox` `action: "call"` payload. The
+ * action/tool fields are trimmed the same way DSH dispatches them, so padded
+ * names cannot slip past bridge scope/allowlist checks.
+ */
+export function bridgeToolboxInnerTool(dshName: string, args: unknown): string | null {
+  if (dshName !== 'toolbox' || args === null || typeof args !== 'object' || Array.isArray(args)) return null
+  const rec = args as Record<string, unknown>
+  if (trimmedString(rec.action) !== 'call') return null
+  const tool = trimmedString(rec.tool)
+  return tool ? tool : null
+}
+
 /** Clamp `wait_agent` `timeout_ms` to `<= WAIT_AGENT_MAX_TIMEOUT_MS` before forwarding to DSH. */
 export function clampBridgeToolArgs(dshName: string, args: unknown): unknown {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) return args
-  const rec = args as Record<string, unknown>
-  if (dshName === 'wait_agent') return clampWaitAgentRecord(rec)
-  if (dshName === 'toolbox' && rec.action === 'call' && rec.tool === 'wait_agent') {
+  const input = args as Record<string, unknown>
+  if (dshName === 'wait_agent') return clampWaitAgentRecord(input)
+  if (dshName !== 'toolbox') return args
+  const action = trimmedString(input.action) ?? input.action
+  const tool = trimmedString(input.tool) ?? input.tool
+  let rec: Record<string, unknown> = input
+  if (action !== input.action || tool !== input.tool) rec = { ...input, action, tool }
+  if (action === 'call' && tool === 'wait_agent') {
     const inner = rec.arguments
     if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
       const clampedInner = clampWaitAgentRecord(inner as Record<string, unknown>)
@@ -134,7 +156,20 @@ export function clampBridgeToolArgs(dshName: string, args: unknown): unknown {
       }
     }
   }
-  return args
+  return rec
+}
+
+async function deferredRetryResponse(settled: unknown, dshName: string, readImage?: BridgeImageReader) {
+  const rawContent = await extractBridgeContentBlocks(settled, readImage)
+  const annotated = annotateDeferredRetry(resultText(settled), rawContent, dshName)
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      text: annotated.text,
+      ...(annotated.content ? { content: annotated.content } : {}),
+    },
+  }
 }
 
 export async function executeBridgeToolCall(
@@ -142,6 +177,11 @@ export async function executeBridgeToolCall(
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const { svc, dshName, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit, readImage } = opts
   const args = clampBridgeToolArgs(dshName, opts.args)
+  const innerTool = bridgeToolboxInnerTool(dshName, args)
+  if (innerTool !== null && !allows(innerTool)) {
+    audit('denied: toolbox inner tool not allowed')
+    return { status: 403, body: { error: 'tool not allowed' } }
+  }
   const conflictDelays = opts.ptcConflictRetryDelaysMs ?? DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS
   let step = opts.initialStep
 
@@ -174,7 +214,8 @@ export async function executeBridgeToolCall(
         await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
         if (!refreshStepForCall()) return { stepUnavailable: true }
       }
-      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, svc, agent, targetName)) {
+      const targetInner = targetName === dshName ? bridgeToolboxInnerTool(dshName, clampBridgeToolArgs(dshName, targetArgs)) : null
+      if (!allows(dshName) || !allows(targetName) || (targetInner !== null && !allows(targetInner)) || !stillAdmitted(step, svc, agent, targetName)) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -288,16 +329,7 @@ export async function executeBridgeToolCall(
         return { status: 422, body: { ok: false, error: retryErr } }
       }
       audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
-      const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
-      const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          text: annotated.text,
-          ...(annotated.content ? { content: annotated.content } : {}),
-        },
-      }
+      return deferredRetryResponse(retried.settled, dshName, readImage)
     }
 
     audit((first.settled !== undefined ? 'tool returned error' : 'failed: ' + failText).slice(0, 200))

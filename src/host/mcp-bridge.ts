@@ -18,7 +18,7 @@ import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools, type McpToolReport } from './mcp-schema.ts'
 import { hostToolSchemas, registryGap, resolveStepSchemas, type BridgeImageReader, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { parseMcpEagerTools } from './mcp-toolbox.ts'
-import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
+import { bridgeToolboxInnerTool, executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import {
   agyConfigHome,
   agyMcpConfigPath,
@@ -372,6 +372,12 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         // and reach tools outside the allowlist. Empty allowlist = all allowed.
         if (!allows(dshName)) {
           audit('denied: bridge scope or allowlist')
+          sendJson(res, 403, { error: 'tool not allowed' })
+          return
+        }
+        const innerTool = bridgeToolboxInnerTool(dshName, parsed.arguments)
+        if (innerTool !== null && !allows(innerTool)) {
+          audit('denied: toolbox inner tool not allowed')
           sendJson(res, 403, { error: 'tool not allowed' })
           return
         }
