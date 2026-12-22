@@ -6,7 +6,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-import { buildPtcCallProgram, extractBridgeContentBlocks, hostToolSchemas, isPtcCollapsedSchemas, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
+import { buildPtcCallProgram, extractBridgeContentBlocks, hostToolSchemas, isPtcCollapsedSchemas, registryGap, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
 
 const schema = (name: string) => ({ name, description: '', parameters: { type: 'object', properties: {} } })
 
@@ -143,4 +143,51 @@ test('issue #362: attachment images in additionalContexts are forwarded and unre
     { type: 'image', data: 'BAU=', mimeType: 'image/png' },
   ])
   assert.equal(await extractBridgeContentBlocks(result, async () => null), undefined)
+})
+
+test('PTC root: a collapsed toolStep unfolds only its declared bindings, never run_code', () => {
+  const toolStep = { agent: {}, declarations: [schema('run_code')] }
+  const calls: unknown[][] = []
+  const entries = [schema('run_code'), schema('read'), { ...schema('lookup'), _meta: { eager: true }, execute: () => 'host' }]
+  let live = entries
+  const svc = {
+    getAll: () => [schema('run_code')],
+    selectBaseRoot(scope: unknown) {
+      return {
+        declaredBy: (declared: unknown) => declared === toolStep,
+        bindings(s: unknown, ts?: unknown) { calls.push([scope, s, ts]); return ts === undefined ? live : entries },
+      }
+    },
+  }
+  const ptc = step({ toolStep })
+  const out = resolveStepSchemas(ptc, svc)
+  assert.deepEqual(out.map(t => t.name), ['read', 'lookup'])
+  assert.deepEqual(out[1], { ...schema('lookup'), _meta: { eager: true } }, 'host callbacks are never projected')
+  assert.equal(calls[0]?.[2], toolStep, 'bindings are resolved for the captured step')
+  assert.equal(registryGap(ptc, svc, 'read'), false)
+  assert.equal(registryGap(ptc, svc, 'late'), false, 'an undeclared name is a plain denial, not a reason to wait for a new step')
+  live = [entries[0]!, { ...schema('read') }, entries[2]!]
+  assert.deepEqual(resolveStepSchemas(ptc, svc).map(t => t.name), ['lookup'], 'a replaced binding is no longer listed')
+  assert.equal(registryGap(ptc, svc, 'read'), true, 'a replaced binding needs a new step')
+  const foreign = { ...svc, selectBaseRoot: () => ({ declaredBy: () => false, bindings: () => entries }) }
+  assert.deepEqual(resolveStepSchemas(ptc, foreign), [], 'a root that did not declare this step is never unfolded')
+})
+
+test('PTC root: without a bindings reader, a folded step still fails closed', () => {
+  const toolStep = { agent: {}, declarations: [schema('run_code')] }
+  const svc = { getAll: () => [schema('run_code')] }
+  assert.deepEqual(resolveStepSchemas(step({ toolStep }), svc), [])
+  const throwing = { ...svc, selectBaseRoot() { throw new Error('root unloaded') } }
+  assert.deepEqual(resolveStepSchemas(step({ toolStep }), throwing), [])
+  const noBindings = { ...svc, selectBaseRoot: () => ({}) }
+  assert.deepEqual(resolveStepSchemas(step({ toolStep }), noBindings), [])
+})
+
+test('PTC root: a normal (non-collapsed) step never consults selectBaseRoot', () => {
+  const toolStep = { agent: {}, declarations: [schema('read')] }
+  const read = schema('read')
+  const svc = { getAll: () => [read], selectBaseRoot() { throw new Error('must not be called') } }
+  const toolSet = { view: () => new Map([['read', read]]) }
+  const normal = step({ toolStep, toolSet, schemas: [read] })
+  assert.deepEqual(resolveStepSchemas(normal, svc).map(t => t.name), ['read'])
 })
