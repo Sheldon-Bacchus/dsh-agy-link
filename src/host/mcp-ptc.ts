@@ -19,6 +19,11 @@ export interface PtcStepLike {
 export interface PtcToolsServiceView {
   schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
   getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+  /**
+   * DSH 0.3 keeps the selected root private but reachable at runtime. A PTC root answers
+   * `bindings(agent, toolStep)` with exactly the tools its `run_code` programs can call.
+   */
+  selectBaseRoot?(scope?: unknown): unknown
 }
 
 /** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
@@ -43,8 +48,53 @@ function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServ
   })
 }
 
+/**
+ * PTC root on DSH 0.3: the step folds to `[run_code]`, but the root still resolves the
+ * bindings that step declared. Unfold ONLY those (never `run_code` itself, never the
+ * live registry), so a bridged call stays pinned to the captured `toolStep`. Policy
+ * (scope, allowlist, recursive-helper denylist) is applied by the caller on top.
+ * Returns `undefined` unless the host really is a PTC root, so standard mode is untouched.
+ */
+function ptcBindingState(
+  step: PtcStepLike,
+  svc: PtcToolsServiceView | undefined,
+): { pinned: readonly string[]; schemas: PtcStepSchemas } | undefined {
+  if (!step.toolStep || !isPtcCollapsedSchemas(step.schemas) || typeof svc?.selectBaseRoot !== 'function') return undefined
+  try {
+    const root = svc.selectBaseRoot(step.agent) as {
+      bindings?: (scope?: unknown, toolStep?: object) => unknown
+      declaredBy?: (toolStep: object) => unknown
+    } | undefined
+    // Only unfold for the PTC root that actually declared THIS step's `run_code`.
+    if (!root || typeof root.bindings !== 'function' || root.declaredBy?.(step.toolStep) !== true) return undefined
+    const pinned = root.bindings(step.agent, step.toolStep)
+    const live = root.bindings(step.agent)
+    if (!Array.isArray(pinned) || !Array.isArray(live)) return undefined
+    const named = pinned.filter((tool): tool is PtcStepSchemas[number] => typeof tool?.name === 'string' && tool.name !== 'run_code')
+    // A binding replaced or removed after the step was captured is no longer callable.
+    const current = new Map(live.map(tool => [tool?.name, tool]))
+    return {
+      pinned: named.map(tool => tool.name),
+      schemas: named
+        .filter(tool => current.get(tool.name) === tool)
+        .map(({ name, description, parameters, _meta }) => ({ name, description, parameters, ...(_meta ? { _meta } : {}) })),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function ptcBindingSchemas(step: PtcStepLike, svc: PtcToolsServiceView | undefined): PtcStepSchemas | undefined {
+  return ptcBindingState(step, svc)?.schemas
+}
+
 /** A replacement needs a new step. An intentionally filtered catalog does not. */
 export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  const state = ptcBindingState(step, svc)
+  if (state) {
+    if (target === undefined) return !state.schemas.length
+    return state.pinned.includes(target) && !state.schemas.some(tool => tool.name === target)
+  }
   if (!svc.getAll || !step.schemas.length) return false
   const live = liveRegistryEntries(step, svc.getAll.bind(svc))
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
@@ -56,6 +106,8 @@ export function resolveStepSchemas(
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
+  const unfolded = ptcBindingSchemas(step, svc)
+  if (unfolded) return unfolded
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }
@@ -215,7 +267,7 @@ export function buildPtcCallProgram(
   // so evaluate inside an async IIFE and publish results via `inspect(...)`.
   const code = isPython
     ? `import json\n__r = await getattr(tools, ${JSON.stringify(targetName)})(json.loads(${JSON.stringify(argsJson)}))\nif __r is not None:\n    (inspect if 'inspect' in globals() else print)(__r)`
-    : `await (async () => { const __r = await tools[${JSON.stringify(targetName)}](${argsJson}); if (typeof inspect === "function") { if (__r !== undefined) inspect(__r); } else if (__r !== undefined) { console.log(typeof __r === "string" ? __r : JSON.stringify(__r)); } })();`
+    : `await (async () => { const __r = await tools[${JSON.stringify(targetName)}](JSON.parse(${JSON.stringify(argsJson)})); if (typeof inspect === "function") { if (__r !== undefined) inspect(__r); } else if (__r !== undefined) { console.log(typeof __r === "string" ? __r : JSON.stringify(__r)); } })();`
   return { code, description: 'mcp-bridge: ' + targetName }
 }
 

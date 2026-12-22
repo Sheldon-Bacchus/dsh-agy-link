@@ -248,3 +248,55 @@ for (const tighten of ['none', 'allowlist', 'scope']) {
     next.close()
   })
 }
+
+test('PTC root: bridge lists step bindings under policy and dispatches them through a single bound program', async t => {
+  const agent = agentFor('ptc-unfold')
+  const steps = new BridgeSteps()
+  const signal = new AbortController().signal
+  const root = schema('run_code')
+  const bound = [root, schema('read'), schema('lookup'), schema('agy_ask')]
+  const toolStep = { agent, declarations: [root] }
+  steps.capture({ agent, signal, toolStep })
+  const lease = enterHostStep(ctxFor(agent), steps, { signal, sessionId: agent.id, tools: [root] })!
+  const route = lease.bind('owner')
+  const executed: Array<{ name: string; args: { code?: string }; toolStep: unknown }> = []
+  let allowlist = ''
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, resolveStep: token => steps.resolve(token),
+    scope: () => 'all', allowlist: () => allowlist,
+    tools: () => ({
+      getAll: () => [root],
+      selectBaseRoot: (scope: unknown) => {
+        assert.equal(scope, agent)
+        return { declaredBy: (declared: unknown) => declared === toolStep, bindings: () => bound }
+      },
+      async execute(input) {
+        const call = input.calls[0]!
+        executed.push({ name: call.name, args: (typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments) as { code?: string }, toolStep: input.toolStep })
+        return { results: [{ callId: call.id, result: { text: 'ok' } }] }
+      },
+    }),
+  })
+  t.after(async () => { lease.close(); await bridge.close() })
+  const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }
+  const names = async () => ((await (await fetch(bridge.url + '/tools', { headers })).json()) as { tools: Array<{ dshName: string }> }).tools.map(tool => tool.dshName).sort()
+  const call = async (dshName: string) => {
+    const res = await fetch(bridge.url + '/call', { method: 'POST', headers, body: JSON.stringify({ dshName, arguments: { q: 1 } }) })
+    await res.text()
+    return res.status
+  }
+  assert.deepEqual(await names(), ['lookup', 'read'], 'bindings unfold; run_code and recursive helpers stay hidden')
+  allowlist = 'lookup'
+  assert.deepEqual(await names(), ['lookup'])
+
+  assert.equal(await call('lookup'), 200)
+  assert.equal(executed.length, 1)
+  assert.equal(executed[0]!.name, 'run_code')
+  assert.equal(executed[0]!.toolStep, toolStep, 'the call is pinned to the captured step')
+  assert.match(executed[0]!.args.code ?? '', /tools\["lookup"\]/)
+
+  for (const denied of ['read', 'agy_ask', 'agy_tool', 'run_code', 'undeclared']) {
+    assert.notEqual(await call(denied), 200, denied)
+  }
+  assert.equal(executed.length, 1, 'no denied call reaches the host')
+})
