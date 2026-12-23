@@ -196,7 +196,13 @@ export function resolveAgentsSvcFromCtx(ctx: Context): { get(id: unknown): unkno
 /** Register reactive `tools` sub-fiber (`agy_ask`, `agy_image`, `agy_tool` mirror, pre-execute allow). */
 export function mountHostTools(ctx: Context, services: HostServices, isDisposing: () => boolean) {
   const { getConfig, bin, version, pool, catalog, imageService, runs, log, readEffortUnsupported, rememberEffortUnsupported } = services
-  const toolsSvcRef: { current: { register: (t: unknown) => unknown; get?: (name: string, scope?: unknown) => unknown } | null } = { current: null }
+  const toolsSvcRef: {
+    current: {
+      register: (t: unknown) => unknown
+      get?: (name: string, scope?: unknown) => unknown
+      selectBaseRoot?: (scope?: unknown) => unknown
+    } | null
+  } = { current: null }
   const askToolDispose = { current: null as null | (() => void) }
   const imageToolDispose = { current: null as null | (() => void) }
   const mirrorToolDispose = { current: null as null | (() => void) }
@@ -207,7 +213,17 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
     if (typeof toolsSvcRef.current.get === 'function') {
       try {
         const agent = sessionId ? resolveAgentsSvcFromCtx(ctx)?.get(sessionId) : undefined
-        return toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined
+        if (toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined) return true
+        if (toolsSvcRef.current.get('run_code', agent) !== undefined) {
+          const root = toolsSvcRef.current.selectBaseRoot?.(agent) as { bindings?: (scope?: unknown) => unknown } | undefined
+          if (root && typeof root.bindings === 'function') {
+            const bindings = root.bindings(agent)
+            if (Array.isArray(bindings)) {
+              return bindings.some((tool) => (tool as { name?: unknown } | null | undefined)?.name === MIRROR_TOOL_NAME)
+            }
+          }
+        }
+        return false
       } catch {
         return true
       }

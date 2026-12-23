@@ -295,7 +295,7 @@ export class BridgeSteps {
         !assembly.signal.aborted && this.assemblies.get(agent)?.signal === assembly.signal &&
         this.owners.get(agent)?.token === route && this.active.get(route)?.turnSignal === assembly.signal })
     }
-    return { bind, hold, close, owner, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
+    return { bind, hold, close, owner, drain: (timeoutMs = 3_000) => drainPtcQueue(agent, timeoutMs), resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
@@ -398,6 +398,38 @@ export function enterHostStep(
     ? steps.routingTools(agent, options.tools, ctx.get('tools') as PtcToolsServiceView | undefined)
     : undefined
   return { ...lease, serverName, ...(bridgeTools ? { bridgeTools } : {}) }
+}
+
+/**
+ * Keep a bridge lease alive across a mid-turn cut and, in code mode, wait for
+ * an in-flight PTC dispatch to drain (bounded). The wait is abandoned as soon
+ * as `signal` aborts, so a user cancel never hangs for the full timeout.
+ */
+export async function holdAndDrainBridgeLease(
+  lease: BridgeLease | undefined,
+  whenSettled: Promise<void>,
+  isCodeMode: boolean,
+  signal?: AbortSignal,
+  timeoutMs = 30_000,
+): Promise<void> {
+  if (signal?.aborted) return
+  lease?.hold?.(whenSettled)
+  if (!isCodeMode || lease?.drain === undefined) return
+  if (signal === undefined) {
+    await lease.drain(timeoutMs)
+    return
+  }
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = () => resolve()
+    if (signal.aborted) resolve()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    await Promise.race([lease.drain(timeoutMs), aborted])
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  }
 }
 
 export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (lease?: BridgeLease) => AsyncIterable<T>) {

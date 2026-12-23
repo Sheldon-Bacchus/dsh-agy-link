@@ -33,6 +33,7 @@ import type { SpawnLimiter } from '../provider/spawn-limiter.ts'
 import { plannedWatermarks } from '../provider/system-budget.ts'
 import type { SessionBinding } from '../common/session-binding.ts'
 import type { ActiveRunTracker } from './active-runs.ts'
+import { holdAndDrainBridgeLease } from './bridge-steps.ts'
 import type { GoalContext } from './dsh-goal.ts'
 import type { BridgeToolSupport } from './host-tools.ts'
 
@@ -78,7 +79,9 @@ export async function* tryResumeContinuation(opts: {
       false,
       opts.sessionKey,
     )
-    if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(rec.whenSettled())
+    if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) {
+      await holdAndDrainBridgeLease(opts.lease, rec.whenSettled(), opts.isCodeMode, opts.signal)
+    }
     return true
   }
   if (rec !== undefined) {
@@ -236,7 +239,9 @@ export async function* acquireSessionOwnership(opts: {
       opts.lease?.resume()
       yield* opts.noticeBlock.close()
       yield* driveSpanImpl(opts.deps, liveRun, rescueFrom, opts.mirrorTools && opts.hasToolSupport, opts.isCodeMode, opts.goalContext, opts.bridgeTools, opts.signal, undefined, false, opts.sessionKey, opts.noticeBlock.nextBlockIndex)
-      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(liveRun.whenSettled())
+      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) {
+        await holdAndDrainBridgeLease(opts.lease, liveRun.whenSettled(), opts.isCodeMode, opts.signal)
+      }
       return { handled: true }
     }
     throw new LlmError(
