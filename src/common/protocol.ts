@@ -50,7 +50,7 @@ export interface BridgeLease {
    * Wait (bounded) for an in-flight PTC dispatch owned by this step to finish
    * emitting its session events before the host closes the turn (issue #304).
    */
-  drain?(): Promise<void>
+  drain?(timeoutMs?: number): Promise<void>
 }
 
 export type AgyGenerateOptions = Omit<GenerateOptions, 'purpose'> & {

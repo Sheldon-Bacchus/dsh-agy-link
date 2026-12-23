@@ -4,7 +4,7 @@
 import { diagnoseBridge, type BridgeDiagnostic } from '../common/bridge-tools.ts'
 import { homedir } from 'node:os'
 import { LlmAdapter, LlmError, type GenerateOptions, type LlmModelInfo, type LlmProviderInfo, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { withBridgeStep } from './bridge-steps.ts'
+import { holdAndDrainBridgeLease, withBridgeStep } from './bridge-steps.ts'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import { resolveCallContext, effectivePermissionMode } from '../provider/call-context.ts'
 import { purposePolicy } from '../provider/purpose-policy.ts'
@@ -401,7 +401,9 @@ export class AgyAdapter extends LlmAdapter {
       const rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
       yield* noticeBlock.close()
       yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, plan.compactionNotice, false, sessionKey, noticeBlock.nextBlockIndex)
-      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
+      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) {
+        await holdAndDrainBridgeLease(lease, rec.whenSettled(), isCodeMode, options.signal)
+      }
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)
     }
