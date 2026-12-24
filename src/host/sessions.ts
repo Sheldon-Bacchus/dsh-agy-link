@@ -9,11 +9,14 @@ import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
 import type { SessionBinding } from '../common/session-binding.ts'
 export { SENT_IMAGE_IDS_MAX, type SessionBinding }
 
-/** Strip a trailing pool account suffix (`:acc_<...>`) to identify the owning DSH session. */
+/** Strip a trailing account suffix (`:acc_<...>` or `:primary`) to identify the owning DSH session. */
 function baseSessionKey(key: string): string {
   const colon = key.lastIndexOf(':')
-  if (colon >= 0 && /^acc_[A-Za-z0-9_]+$/.test(key.slice(colon + 1))) {
-    return key.slice(0, colon)
+  if (colon >= 0) {
+    const suffix = key.slice(colon + 1)
+    if (suffix === 'primary' || /^acc_[A-Za-z0-9_]+$/.test(suffix)) {
+      return key.slice(0, colon)
+    }
   }
   return key
 }
