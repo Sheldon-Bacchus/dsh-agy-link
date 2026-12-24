@@ -442,6 +442,52 @@ test('a clean 0.2.2 PTC handoff never replays a failed downstream operation', as
   assert.equal(executions, 1)
 })
 
+test('a submitted call is not replayed while the next step bind is still pending', async t => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'handoff-pending-bind' } }
+  const signal = new AbortController().signal
+  const entries = new Map([['submit_order', schema('submit_order')]])
+  const enter = () => {
+    steps.capture({ agent, signal, toolSet: { view: () => entries } })
+    return steps.enter(agent, { signal, sessionId: agent.session.id, tools: [schema('run_code')] })!
+  }
+  let lease = enter()
+  const route = lease.bind('account')
+  let finish: (() => void) | undefined
+  let notify: (route?: string) => void = () => {}
+  let executions = 0
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => '', callRebindWaitMs: 300, resolveStep: key => steps.resolveDispatch(key),
+    tools: () => ({
+      schemas: () => [...entries.values()],
+      execute: async () => {
+        executions++
+        if (executions === 1) {
+          // The call was already submitted when the old span cuts. The next
+          // step opens, but its bind lands only after this call returns and
+          // the downstream error text is inspected.
+          lease.hold(new Promise<void>(resolve => { finish = resolve }))
+          lease.close()
+          lease = enter()
+          setImmediate(() => { lease.bind('account'); notify(route) })
+        }
+        throw new Error('Downstream step: unknown tool after order submit')
+      },
+    }),
+  })
+  notify = (target) => bridge.noteToolsChanged(target)
+  t.after(async () => { finish?.(); lease.close(); await bridge.close() })
+  const response = await fetch(bridge.url + '/call', {
+    method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route },
+    body: JSON.stringify({ dshName: 'submit_order', arguments: {} }),
+  })
+  assert.equal(response.status, 422)
+  assert.match(await response.text(), /after order submit/)
+  await new Promise(r => setTimeout(r, 80))
+  assert.equal(executions, 1, 'a submitted call must not replay across the bind gap')
+  assert.equal(lease.bind('account'), route, 'the continuation still hands off the same route token')
+})
+
 test('nested program bindings stay within both the entry and live bridge policies', async t => {
   const agent = { session: { id: 'nested-policy' } }
   const signal = new AbortController().signal

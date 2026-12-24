@@ -6,19 +6,20 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
-import type { SessionBinding } from '../common/session-binding.ts'
+import { baseSessionKey, type SessionBinding } from '../common/session-binding.ts'
 export { SENT_IMAGE_IDS_MAX, type SessionBinding }
+export { baseSessionKey }
 
-/** Strip a trailing account suffix (`:acc_<...>` or `:primary`) to identify the owning DSH session. */
-function baseSessionKey(key: string): string {
-  const colon = key.lastIndexOf(':')
-  if (colon >= 0) {
-    const suffix = key.slice(colon + 1)
-    if (suffix === 'primary' || /^acc_[A-Za-z0-9_]+$/.test(suffix)) {
-      return key.slice(0, colon)
-    }
-  }
-  return key
+/** True when `binding` beats `other` for the same conversation: newest write wins, ties broken by key order. */
+function supersedes(
+  key: string,
+  binding: SessionBinding,
+  otherKey: string,
+  other: SessionBinding | undefined,
+): boolean {
+  const mine = binding.updatedAt ?? 0
+  const theirs = other?.updatedAt ?? 0
+  return mine > theirs || (mine === theirs && key < otherKey)
 }
 
 /** Return another key that already owns `conversationId` under a different DSH base session. */
@@ -29,9 +30,14 @@ function findConflictingOwner(
 ): string | undefined {
   if (!conversationId) return undefined
   const base = baseSessionKey(key)
+  const current = map[key]
   for (const [other, binding] of Object.entries(map)) {
     if (other === key || binding?.conversationId !== conversationId) continue
-    if (baseSessionKey(other) !== base) return other
+    if (baseSessionKey(other) === base) continue
+    // A pre-existing on-disk loser must not block the key's current winner from
+    // updating: when `key` already wins this collision, the loser is ignored.
+    if (current !== undefined && supersedes(key, current, other, binding)) continue
+    return other
   }
   return undefined
 }
@@ -44,14 +50,10 @@ function isSupersededByCollision(
 ): string | undefined {
   if (!binding.conversationId) return undefined
   const base = baseSessionKey(key)
-  const myUpdated = binding.updatedAt ?? 0
   for (const [other, otherBinding] of Object.entries(map)) {
     if (other === key || otherBinding?.conversationId !== binding.conversationId) continue
     if (baseSessionKey(other) === base) continue
-    const otherUpdated = otherBinding.updatedAt ?? 0
-    if (otherUpdated > myUpdated || (otherUpdated === myUpdated && other < key)) {
-      return other
-    }
+    if (!supersedes(key, binding, other, otherBinding)) return other
   }
   return undefined
 }
@@ -117,18 +119,24 @@ export class SessionStore {
       const onDisk = this.readParsed(this.file)
       this.lastMtimeMs = mtime
       if (!onDisk) return
+      // Rebuild from the on-disk baseline (so deletions/replacements by another
+      // host are visible immediately), then overlay this process's unpersisted
+      // local edits and drop superseded collision losers.
+      const next: Record<string, SessionBinding> = {}
       for (const [k, diskVal] of Object.entries(onDisk)) {
         if (this.removed.has(k) || this.dirty.has(k)) continue
-        const conflict = findConflictingOwner(this.data, k, diskVal?.conversationId)
-        if (conflict !== undefined) {
-          warnCollision(`ignoring cross-session collision on reload: ${k} and ${conflict} both reference ${diskVal.conversationId}`)
+        const owner = isSupersededByCollision(onDisk, k, diskVal)
+        if (owner !== undefined) {
+          warnCollision(`ignoring superseded collided binding on reload: ${k} (${diskVal?.conversationId}); newer owner is ${owner}`)
           continue
         }
-        const cur = this.data[k]
-        if (!cur || (diskVal?.updatedAt ?? 0) >= (cur.updatedAt ?? 0)) {
-          this.data[k] = diskVal
-        }
+        next[k] = diskVal
       }
+      for (const k of this.dirty) {
+        const b = this.data[k]
+        if (b !== undefined) next[k] = b
+      }
+      this.data = next
     } catch {
       // best effort
     }
@@ -176,7 +184,16 @@ export class SessionStore {
 
   all(): Readonly<Record<string, SessionBinding>> {
     this.reloadIfChanged()
-    return this.data;
+    const visible: Record<string, SessionBinding> = {}
+    for (const [key, binding] of Object.entries(this.data)) {
+      const owner = isSupersededByCollision(this.data, key, binding)
+      if (owner !== undefined) {
+        warnCollision(`refusing collided binding for ${key} (${binding.conversationId}); newer owner is ${owner}`)
+        continue
+      }
+      visible[key] = binding
+    }
+    return visible
   }
 
   /**

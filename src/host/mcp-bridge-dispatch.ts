@@ -96,11 +96,16 @@ function stillAdmitted(step: BridgeStep | undefined, { svc, agent, grant }: Brid
 }
 
 function staleDispatch(
-  step: BridgeStep | undefined, resolve: () => BridgeStep | undefined, name: string,
+  step: BridgeStep | undefined, name: string,
   attempt: { err?: unknown; settled?: unknown }, text: string,
 ): boolean {
-  // A clean handoff can replace the step while the old call is still valid.
-  if (!isStepDisposed(step) && !step?.signal.aborted && resolve()) return false
+  // Only a provably stale step (aborted/disposed/missing) may replay a call
+  // that already entered `svc.execute`. A live step whose replacement has not
+  // bound yet (a transient handoff gap where `resolve()` is momentarily
+  // undefined) is NOT stale evidence: retrying on a downstream "unknown tool"
+  // message would duplicate a side effect that already ran.
+  const staleStep = step === undefined || step.signal.aborted || isStepDisposed(step)
+  if (!staleStep) return false
   return (attempt.err !== undefined && /unknown tool/i.test(text))
     || (name === 'run_code' && isStalePtcToolError(attempt.settled, text))
 }
@@ -185,7 +190,7 @@ export async function executeBridgeToolCall(
         await abortableSleep(delayMs, clientSignal)
         continue
       }
-      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, resolveBoundStep, call.name, attempt, errText)) {
+      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, call.name, attempt, errText)) {
         retriedStale = true
         const next = resolveBoundStep()
         if (next && next !== step && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next)) {

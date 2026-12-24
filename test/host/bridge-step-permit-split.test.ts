@@ -312,3 +312,68 @@ test('an old closed step stays rejected even when the new step has the same admi
   assert.equal(isStepDispatchOpen(step1), false, 'the old step never reopens')
   assert.equal(isStepDispatchOpen(step2), true)
 })
+
+test('a queued PTC call from an aborted turn never runs on the next turn of the same account', async (t) => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'permit-turn-pin' } }
+  const turn1 = new AbortController()
+  const turn2 = new AbortController()
+  const names = ['read']
+  const schemas = [schema('run_code')]
+  steps.capture({ agent, signal: turn1.signal, toolStep: toolStepOf(names) } as never)
+
+  const executed: string[] = []
+  const firstStarted = deferred()
+  const releaseFirst = deferred()
+  let currentTurn = 'turn1'
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => '',
+    callRebindWaitMs: 300,
+    resolveStep: (token) => steps.resolveDispatch(token),
+    tools: () => ({
+      schemas: () => [schema('run_code'), schema('read')],
+      execute: async ({ calls }) => {
+        executed.push(currentTurn)
+        if (executed.length === 1) {
+          firstStarted.resolve()
+          await releaseFirst.promise
+        }
+        return { results: [{ callId: calls[0]!.id, result: { content: [{ type: 'text', text: 'read-ok' }] } }] }
+      },
+    }),
+  })
+  let lease2: ReturnType<BridgeSteps['enter']>
+  t.after(async () => { releaseFirst.resolve(); lease2?.close(); await bridge.close() })
+  const onChange = (route?: string) => bridge.noteToolsChanged(route)
+  const call = (token: string) => fetch(bridge.url + '/call', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
+    body: JSON.stringify({ dshName: 'read', arguments: {} }),
+  })
+
+  const lease1 = steps.enter(agent, { signal: turn1.signal, sessionId: agent.session.id, tools: schemas, pinTurn: true }, undefined, onChange)!
+  const token1 = lease1.bind('acct')
+  const first = call(token1)
+  await firstStarted.promise
+  const queued = call(token1)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal(executed.length, 1, 'the second call queues behind the active one')
+
+  // The old turn aborts and the same agent/account opens a new turn.
+  turn1.abort(new Error('user stopped'))
+  releaseFirst.resolve()
+  await first
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  currentTurn = 'turn2'
+  steps.capture({ agent, signal: turn2.signal, toolStep: toolStepOf(names) } as never)
+  lease2 = steps.enter(agent, { signal: turn2.signal, sessionId: agent.session.id, tools: schemas, pinTurn: true }, undefined, onChange)!
+  const token2 = lease2.bind('acct')
+
+  assert.notEqual(token2, token1, 'a new turn must mint its own route token for a bare (non-ACP) route')
+  assert.equal(steps.resolveDispatch(token2), steps.resolve(token2), 'the new turn exposes its own open step')
+  const queuedRes = await queued
+  assert.equal(queuedRes.status, 403)
+  assert.deepEqual(await queuedRes.json(), { error: 'tool unavailable for this session step' })
+  assert.deepEqual(executed, ['turn1'], 'the queued old-turn call must never run on the new turn')
+})
