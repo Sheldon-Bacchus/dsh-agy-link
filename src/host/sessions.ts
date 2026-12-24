@@ -9,6 +9,56 @@ import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
 import type { SessionBinding } from '../common/session-binding.ts'
 export { SENT_IMAGE_IDS_MAX, type SessionBinding }
 
+/** Strip a trailing pool account suffix (`:acc_<...>`) to identify the owning DSH session. */
+function baseSessionKey(key: string): string {
+  const colon = key.lastIndexOf(':')
+  if (colon >= 0 && /^acc_[A-Za-z0-9_]+$/.test(key.slice(colon + 1))) {
+    return key.slice(0, colon)
+  }
+  return key
+}
+
+/** Return another key that already owns `conversationId` under a different DSH base session. */
+function findConflictingOwner(
+  map: Readonly<Record<string, SessionBinding>>,
+  key: string,
+  conversationId: string | undefined,
+): string | undefined {
+  if (!conversationId) return undefined
+  const base = baseSessionKey(key)
+  for (const [other, binding] of Object.entries(map)) {
+    if (other === key || binding?.conversationId !== conversationId) continue
+    if (baseSessionKey(other) !== base) return other
+  }
+  return undefined
+}
+
+/** For pre-existing on-disk collisions, keep only the newest writer so two sessions never ping-pong. */
+function isSupersededByCollision(
+  map: Readonly<Record<string, SessionBinding>>,
+  key: string,
+  binding: SessionBinding,
+): string | undefined {
+  if (!binding.conversationId) return undefined
+  const base = baseSessionKey(key)
+  const myUpdated = binding.updatedAt ?? 0
+  for (const [other, otherBinding] of Object.entries(map)) {
+    if (other === key || otherBinding?.conversationId !== binding.conversationId) continue
+    if (baseSessionKey(other) === base) continue
+    const otherUpdated = otherBinding.updatedAt ?? 0
+    if (otherUpdated > myUpdated || (otherUpdated === myUpdated && other < key)) {
+      return other
+    }
+  }
+  return undefined
+}
+
+function warnCollision(message: string): void {
+  if (typeof console?.warn === 'function') {
+    console.warn('[dsh-agy-link] ' + message)
+  }
+}
+
 export class SessionStore {
   private data: Record<string, SessionBinding> = {};
   /** Keys written by THIS process since the last persist. */
@@ -66,6 +116,11 @@ export class SessionStore {
       if (!onDisk) return
       for (const [k, diskVal] of Object.entries(onDisk)) {
         if (this.removed.has(k) || this.dirty.has(k)) continue
+        const conflict = findConflictingOwner(this.data, k, diskVal?.conversationId)
+        if (conflict !== undefined) {
+          warnCollision(`ignoring cross-session collision on reload: ${k} and ${conflict} both reference ${diskVal.conversationId}`)
+          continue
+        }
         const cur = this.data[k]
         if (!cur || (diskVal?.updatedAt ?? 0) >= (cur.updatedAt ?? 0)) {
           this.data[k] = diskVal
@@ -78,10 +133,23 @@ export class SessionStore {
 
   get(key: string): SessionBinding | undefined {
     this.reloadIfChanged()
-    return this.data[key]
+    const binding = this.data[key]
+    if (binding === undefined) return undefined
+    const owner = isSupersededByCollision(this.data, key, binding)
+    if (owner !== undefined) {
+      warnCollision(`refusing collided binding for ${key} (${binding.conversationId}); newer owner is ${owner}`)
+      return undefined
+    }
+    return binding
   }
 
   set(key: string, b: SessionBinding): void {
+    this.reloadIfChanged()
+    const conflict = findConflictingOwner(this.data, key, b.conversationId)
+    if (conflict !== undefined) {
+      warnCollision(`refusing to bind ${key} to ${b.conversationId}: already owned by ${conflict}`)
+      return
+    }
     this.data[key] = b;
     this.dirty.add(key);
     this.removed.delete(key);
@@ -196,6 +264,11 @@ export class SessionStore {
       for (const key of this.dirty) {
         const b = this.data[key]
         if (b !== undefined) {
+          const conflict = findConflictingOwner(merged, key, b.conversationId)
+          if (conflict !== undefined) {
+            warnCollision(`refusing to persist ${key} -> ${b.conversationId}: already owned by ${conflict}`)
+            continue
+          }
           const existing = merged[key]
           if (!existing || (b.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
             merged[key] = b
