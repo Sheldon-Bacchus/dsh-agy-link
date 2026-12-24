@@ -171,7 +171,8 @@ test('an upstream-retired model parks its family for a day instead of retrying e
 
 test('schedule anchors survive a plugin reload (no double fire on the same day)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'warmup-anchor-daily-'))
-  const t0 = Date.parse('2026-11-23T08:00:00+08:00')
+  const dayKey = new Date().toISOString().slice(0, 10)
+  const t0 = Date.parse(`${dayKey}T08:00:00+08:00`)
   const probes: string[] = []
   try {
     const deps = { runCliProbe: async (acc: ManagedAccount) => { probes.push(acc.id); return OK_PROBE } }
@@ -204,7 +205,8 @@ test('schedule anchors survive a plugin reload (no double fire on the same day)'
 
 test('the interval anchor is durable, so a reload does not re-arm immediately', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'warmup-anchor-interval-'))
-  const t0 = Date.parse('2026-11-23T09:00:00+08:00')
+  const dayKey = new Date().toISOString().slice(0, 10)
+  const t0 = Date.parse(`${dayKey}T09:00:00+08:00`)
   let probes = 0
   try {
     const deps = { runCliProbe: async () => { probes++; return OK_PROBE } }
