@@ -139,3 +139,33 @@ test('SessionStore suppresses older duplicate on pre-existing on-disk collision'
   assert.equal(store.get('session-old:acc_1'), undefined)
   assert.equal(store.get('session-new:acc_1')?.conversationId, 'conv-dup')
 })
+
+test('SessionStore.all hides collided losers and disk replacement is visible immediately', async () => {
+  const f = join(dir, 'collision-reload.json')
+  rmSync(f, { force: true })
+  const live = new SessionStore(f)
+  live.set('a:dup', { conversationId: 'dup', lastMessageCount: 1, updatedAt: 100 })
+  assert.equal(live.get('a:dup')?.conversationId, 'dup')
+  // Another host replaces the binding with a newer session for the same conversation.
+  await new Promise((r) => setTimeout(r, 20))
+  writeFileSync(f, JSON.stringify({
+    'b:dup': { conversationId: 'dup', lastMessageCount: 2, updatedAt: 200 },
+  }), 'utf8')
+  assert.equal(live.get('a:dup'), undefined, 'a disk deletion must not linger in a live process')
+  assert.equal(live.get('b:dup')?.conversationId, 'dup', 'the replacement binding becomes visible')
+  assert.deepEqual(Object.keys(live.all()), ['b:dup'], 'all() matches its winner on disk')
+})
+
+test('a pre-existing collision loser can be hidden while the winner keeps updating', () => {
+  const f = join(dir, 'collision-winner-update.json')
+  writeFileSync(f, JSON.stringify({
+    'old:primary': { conversationId: 'dup', lastMessageCount: 1, updatedAt: 100 },
+    'new:primary': { conversationId: 'dup', lastMessageCount: 1, updatedAt: 200 },
+  }), 'utf8')
+  const store = new SessionStore(f)
+  assert.equal(store.get('old:primary'), undefined)
+  assert.deepEqual(Object.keys(store.all()), ['new:primary'])
+  store.set('new:primary', { conversationId: 'dup', lastMessageCount: 3, updatedAt: 300 })
+  assert.equal(store.get('new:primary')?.lastMessageCount, 3, 'the winner may update the same conversation')
+  assert.equal(store.get('old:primary'), undefined, 'the loser stays hidden')
+})
