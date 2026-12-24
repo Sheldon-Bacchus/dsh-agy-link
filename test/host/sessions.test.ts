@@ -103,6 +103,10 @@ test('SessionStore prevents cross-session conversationId collisions while allowi
   // Same base session across a different account is allowed.
   store.set('session-a:acc_2', { conversationId: 'conv-shared', lastMessageCount: 1, updatedAt: 150 })
   assert.equal(store.get('session-a:acc_2')?.conversationId, 'conv-shared')
+  // Legacy `:primary` slot and bare session key belong to the same base session.
+  store.set('session-p:primary', { conversationId: 'conv-primary', lastMessageCount: 1, updatedAt: 120 })
+  store.set('session-p', { conversationId: 'conv-primary', lastMessageCount: 2, updatedAt: 130 })
+  assert.equal(store.get('session-p')?.conversationId, 'conv-primary')
   // Different base session claiming the same conversationId is rejected.
   store.set('session-b:acc_1', { conversationId: 'conv-shared', lastMessageCount: 1, updatedAt: 200 })
   assert.equal(store.get('session-b:acc_1'), undefined)
