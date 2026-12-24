@@ -179,7 +179,7 @@ export function isStepDisposed(step: { toolSet: StepToolSet; agent: unknown } | 
 // The host owns the admitted set. Only an active generation may borrow it.
 export class BridgeSteps {
   private readonly assemblies = new WeakMap<object, AssemblyStep>()
-  private readonly owners = new WeakMap<object, { key: string; token: string }>()
+  private readonly owners = new WeakMap<object, { key: string; token: string; turnSignal: AbortSignal }>()
   private readonly leases = new WeakMap<object, LeaseEntry>()
   private readonly active = new Map<string, BridgeStep & { stop: AbortController }>()
 
@@ -217,7 +217,7 @@ export class BridgeSteps {
 
   enter(
     agent: object | undefined,
-    options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
+    options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string; pinTurn?: boolean },
     runInInitiator?: <T>(fn: () => T) => T,
     onChange?: (route?: string) => void,
   ) {
@@ -240,15 +240,10 @@ export class BridgeSteps {
     }
     const stop = new AbortController()
     const signal = AbortSignal.any([assembly.signal, stop.signal])
+    const pinTurn = options.pinTurn === true
     const step: BridgeStep & { stop: AbortController } = {
-      ...assembly,
-      turnSignal: assembly.signal,
-      schemas: options.tools ?? [],
-      signal,
-      stop,
-      ...(runInInitiator
-        ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) }
-        : {}),
+      ...assembly, turnSignal: assembly.signal, schemas: options.tools ?? [], signal, stop,
+      ...(runInInitiator ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) } : {}),
     }
     let token: string | undefined
     let heldUntil: Promise<void> | undefined
@@ -301,9 +296,13 @@ export class BridgeSteps {
       if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
       if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
       let owner = this.owners.get(agent)
-      if (!owner || owner.key !== key) {
+      // A bare (non-ACP) route keyed only by account must not lend its token to
+      // a different turn of the same agent: a call queued in the old turn would
+      // otherwise resolve the new turn's step after dequeue. Pin the turn signal
+      // so each turn mints a fresh token while a same-turn step handoff keeps it.
+      if (!owner || owner.key !== key || (pinTurn && owner.turnSignal !== assembly.signal)) {
         if (owner) this.revoke(owner.token)
-        owner = { key, token: randomBytes(32).toString('hex') }
+        owner = { key, token: randomBytes(32).toString('hex'), turnSignal: assembly.signal }
         this.owners.set(agent, owner)
       }
       token = owner.token
