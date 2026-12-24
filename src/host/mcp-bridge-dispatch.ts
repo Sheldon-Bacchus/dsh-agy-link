@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
-import { isStepDisposed, type BridgeStep } from './bridge-steps.ts'
+import { isStepDisposed, isStepDispatchOpen, type BridgeStep } from './bridge-steps.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -91,7 +91,7 @@ export function settledToolResult(result: unknown, callId: string): unknown {
 
 function stillAdmitted(step: BridgeStep | undefined, { svc, agent, grant }: BridgeCallDispatchInput, target: string): boolean {
   if (!step) return true
-  if (step.agent !== agent || step.signal.aborted) return false
+  if (step.agent !== agent || step.signal.aborted || !isStepDispatchOpen(step)) return false
   return (!grant && !svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
 }
 
@@ -119,10 +119,10 @@ export async function executeBridgeToolCall(
   const waitForStep = opts.waitForStep ?? (() => waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route))
 
   const refreshStepForCall = (): boolean => {
-    if (!resolveBoundStep) return true
-    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
+    if (!resolveBoundStep) return step ? isStepDispatchOpen(step) : true
+    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step)) return true
     step = resolveBoundStep()
-    return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
+    return Boolean(step && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step))
   }
 
   const runDispatch = async (
@@ -188,7 +188,7 @@ export async function executeBridgeToolCall(
       if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, resolveBoundStep, call.name, attempt, errText)) {
         retriedStale = true
         const next = resolveBoundStep()
-        if (next && next !== step && !next.signal.aborted && !isStepDisposed(next)) {
+        if (next && next !== step && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next)) {
           step = next
         } else {
           if (revoked()) return { stepUnavailable: true }
