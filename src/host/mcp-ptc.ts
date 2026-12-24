@@ -88,6 +88,17 @@ function ptcBindingSchemas(step: PtcStepLike, svc: PtcToolsServiceView | undefin
   return ptcBindingState(step, svc)?.schemas
 }
 
+/**
+ * True when the host exposes a PTC root, so a collapsed `[run_code]` step is
+ * dispatchable only through a root that formally declares this step's native
+ * `run_code` registration (`declaredBy(toolStep)`). Hosts without
+ * `selectBaseRoot` (0.2.2 doubles, legacy schema readers) are not PTC-root
+ * hosts and keep their existing checks.
+ */
+function isPtcRootMode(step: PtcStepLike, svc: PtcToolsServiceView | undefined): boolean {
+  return Boolean(step.toolStep && isPtcCollapsedSchemas(step.schemas) && typeof svc?.selectBaseRoot === 'function')
+}
+
 /** A replacement needs a new step. An intentionally filtered catalog does not. */
 export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
   const state = ptcBindingState(step, svc)
@@ -95,6 +106,9 @@ export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?
     if (target === undefined) return !state.schemas.length
     return state.pinned.includes(target) && !state.schemas.some(tool => tool.name === target)
   }
+  // Fail closed on a PTC-root host: an open step whose native root is missing,
+  // foreign (`declaredBy` false) or unreadable has no registered root to dispatch.
+  if (isPtcRootMode(step, svc)) return true
   if (!svc.getAll || !step.schemas.length) return false
   const live = liveRegistryEntries(step, svc.getAll.bind(svc))
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
@@ -108,6 +122,7 @@ export function resolveStepSchemas(
   if (!step) return []
   const unfolded = ptcBindingSchemas(step, svc)
   if (unfolded) return unfolded
+  if (isPtcRootMode(step, svc)) return []
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }
