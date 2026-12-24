@@ -129,7 +129,8 @@ describe('Slice 7: WarmupService 5h/daily/interval, sliding-idle detection & 50-
   it('runs scheduled daily warmup via official CLI stub, detects sliding-idle windows, and caps audit history at 50 entries', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'warmup-s7-'))
     try {
-      const t0 = Date.parse('2026-11-22T00:00:00Z') // 08:00 Asia/Shanghai
+      const dayKey = new Date().toISOString().slice(0, 10)
+      const t0 = Date.parse(`${dayKey}T00:00:00Z`) // 08:00 Asia/Shanghai
       const acc = makeAccount('p1', {
         email: 'p1@example.com',
         quotas: {
@@ -180,7 +181,7 @@ describe('Slice 7: WarmupService 5h/daily/interval, sliding-idle detection & 50-
       // lockstep with the observation gap (idle window!) AND the daily schedule
       // is due. The anchor carries a deterministic per-day jitter (0–20 min), so
       // the reading and the slide both move by exactly that amount.
-      const jitterMs = dailyJitterMinutes('2026-11-22') * 60_000
+      const jitterMs = dailyJitterMinutes(dayKey) * 60_000
       const slideMs = 10 * 60_000 + jitterMs
       acc.quotas = {
         google: {
