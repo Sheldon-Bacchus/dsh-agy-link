@@ -37,6 +37,7 @@ export class StreamUrlCircuitBreaker {
   private mode: UrlMode = 'normal'
   private atLineStart = true
   private inFence = false
+  private pendingBacktickFence = false
   private fenceChar = ''
   private fenceLen = 0
   // Non-fence line-start detection of an opening ``` / ~~~ fence.
@@ -54,9 +55,11 @@ export class StreamUrlCircuitBreaker {
   private urlPrefix = ''
   private urlGrounding: 0 | 1 | 2 = 0
   private urlParenDepth = 0
+  private urlEscaped = false
   private dropKind: UrlKind = 'bare'
   private dropAngle = false
   private dropParenDepth = 0
+  private dropEscaped = false
   // Incomplete `h` / `http:/` tail held at a chunk boundary.
   private schemeBuf = ''
   /** Last 3 emitted chars, used to recognise `](` / `](<` before a URL. */
@@ -73,6 +76,8 @@ export class StreamUrlCircuitBreaker {
         i = this.consumeUrl(text, i, out)
       } else if (this.mode === 'drop') {
         i = this.consumeDrop(text, i, out)
+      } else if (this.pendingBacktickFence) {
+        i = this.consumePendingBacktickFence(text, i, out)
       } else if (this.inFence) {
         i = this.atLineStart ? this.consumeFenceLineStart(text, i, out) : this.consumeFenceBody(text, i, out)
       } else if (this.atLineStart) {
@@ -81,6 +86,15 @@ export class StreamUrlCircuitBreaker {
         i = this.consumeNormal(text, i, out)
       }
     }
+    return out.join('')
+  }
+
+  /** Emit any held scheme prefix without resetting URL/drop state (for interleaved steps). */
+  flushPendingScheme(): string {
+    if (this.schemeBuf === '') return ''
+    const out: string[] = []
+    this.emit(out, this.schemeBuf)
+    this.schemeBuf = ''
     return out.join('')
   }
 
@@ -99,6 +113,7 @@ export class StreamUrlCircuitBreaker {
     this.mode = 'normal'
     this.atLineStart = true
     this.inFence = false
+    this.pendingBacktickFence = false
     this.fenceChar = ''
     this.fenceLen = 0
     this.lineIndent = 0
@@ -111,9 +126,11 @@ export class StreamUrlCircuitBreaker {
     this.urlPrefix = ''
     this.urlGrounding = 0
     this.urlParenDepth = 0
+    this.urlEscaped = false
     this.dropKind = 'bare'
     this.dropAngle = false
     this.dropParenDepth = 0
+    this.dropEscaped = false
     this.schemeBuf = ''
     this.tail = ''
   }
@@ -161,9 +178,17 @@ export class StreamUrlCircuitBreaker {
     }
     this.lineIndent = 0
     if (this.lineRun >= 3) {
-      this.inFence = true
-      this.fenceChar = this.lineRunChar
-      this.fenceLen = this.lineRun
+      if (this.lineRunChar === '`') {
+        // CommonMark §4.5: backtick fence info strings cannot contain backticks
+        // (e.g. ```txt``` at line start is an inline code span, not an open fence).
+        this.pendingBacktickFence = true
+        this.fenceChar = '`'
+        this.fenceLen = this.lineRun
+      } else {
+        this.inFence = true
+        this.fenceChar = this.lineRunChar
+        this.fenceLen = this.lineRun
+      }
       this.lineRun = 0
       this.lineRunChar = ''
       this.resetClose()
@@ -239,6 +264,32 @@ export class StreamUrlCircuitBreaker {
     return i
   }
 
+  private consumePendingBacktickFence(text: string, i: number, out: string[]): number {
+    const start = i
+    while (i < text.length) {
+      const ch = text.charAt(i)
+      if (ch === '`') {
+        // Inline code span (not a fenced block); resume normal scanning after `\``.
+        this.emit(out, text.slice(start, i + 1))
+        this.pendingBacktickFence = false
+        this.fenceChar = ''
+        this.fenceLen = 0
+        return i + 1
+      }
+      if (ch === '\n') {
+        this.emit(out, text.slice(start, i + 1))
+        this.pendingBacktickFence = false
+        this.inFence = true
+        this.enterLineStart()
+        this.resetClose()
+        return i + 1
+      }
+      i++
+    }
+    if (i > start) this.emit(out, text.slice(start, i))
+    return i
+  }
+
   private consumeFenceBody(text: string, i: number, out: string[]): number {
     const nl = text.indexOf('\n', i)
     if (nl < 0) {
@@ -286,6 +337,7 @@ export class StreamUrlCircuitBreaker {
     this.urlPrefix = text.slice(i, i + scheme.length).toLowerCase()
     this.urlGrounding = 0
     this.urlParenDepth = 0
+    this.urlEscaped = false
     this.emit(out, text.slice(i, i + scheme.length))
     this.mode = 'url'
     return i + scheme.length
@@ -293,7 +345,8 @@ export class StreamUrlCircuitBreaker {
 
   private consumeUrl(text: string, i: number, out: string[]): number {
     const ch = text.charAt(i)
-    const isParenClose = !this.urlAngle && ch === ')'
+    const isEsc = !this.urlAngle && this.urlEscaped
+    const isParenClose = !this.urlAngle && !isEsc && ch === ')'
     if (isAsciiWhitespace(ch) || (this.urlAngle && ch === '>') || (isParenClose && this.urlParenDepth === 0)) {
       this.emit(out, ch)
       if (ch === '\n') this.enterLineStart()
@@ -301,6 +354,7 @@ export class StreamUrlCircuitBreaker {
       this.urlKind = 'bare'
       this.urlAngle = false
       this.urlParenDepth = 0
+      this.urlEscaped = false
       return i + 1
     }
     const limit = this.urlGrounding === 1 ? GROUNDING_URL_MAX_LENGTH : STREAMED_URL_MAX_LENGTH
@@ -309,8 +363,15 @@ export class StreamUrlCircuitBreaker {
       return i
     }
     if (!this.urlAngle) {
-      if (ch === '(') this.urlParenDepth++
-      else if (ch === ')' && this.urlParenDepth > 0) this.urlParenDepth--
+      if (isEsc) {
+        this.urlEscaped = false
+      } else if (ch === '\\') {
+        this.urlEscaped = true
+      } else if (ch === '(') {
+        this.urlParenDepth++
+      } else if (ch === ')' && this.urlParenDepth > 0) {
+        this.urlParenDepth--
+      }
     }
     if (this.urlGrounding !== 1 && this.urlPrefix.length < URL_PREFIX_SCAN_LENGTH) {
       this.urlPrefix += ch.toLowerCase()
@@ -328,6 +389,7 @@ export class StreamUrlCircuitBreaker {
     this.dropKind = this.urlKind
     this.dropAngle = this.urlAngle
     this.dropParenDepth = this.urlParenDepth
+    this.dropEscaped = this.urlEscaped
     this.mode = 'drop'
     this.urlKind = 'bare'
     this.urlAngle = false
@@ -335,6 +397,7 @@ export class StreamUrlCircuitBreaker {
     this.urlPrefix = ''
     this.urlGrounding = 0
     this.urlParenDepth = 0
+    this.urlEscaped = false
   }
 
   private consumeDrop(text: string, i: number, out: string[]): number {
@@ -349,6 +412,12 @@ export class StreamUrlCircuitBreaker {
             continue
           }
           if (!ws) continue
+        } else if (this.dropEscaped && !ws) {
+          this.dropEscaped = false
+          continue
+        } else if (!ws && ch === '\\') {
+          this.dropEscaped = true
+          continue
         } else if (ch === '(') {
           this.dropParenDepth++
           continue
@@ -360,10 +429,17 @@ export class StreamUrlCircuitBreaker {
           this.mode = 'normal'
           this.dropKind = 'bare'
           this.dropParenDepth = 0
+          this.dropEscaped = false
           return i
         } else if (!ws) {
           continue
         }
+      } else if (this.dropEscaped && !ws) {
+        this.dropEscaped = false
+        continue
+      } else if (!ws && ch === '\\') {
+        this.dropEscaped = true
+        continue
       } else if (ch === '(') {
         this.dropParenDepth++
         continue
@@ -379,6 +455,7 @@ export class StreamUrlCircuitBreaker {
       this.dropKind = 'bare'
       this.dropAngle = false
       this.dropParenDepth = 0
+      this.dropEscaped = false
       return i
     }
     return i

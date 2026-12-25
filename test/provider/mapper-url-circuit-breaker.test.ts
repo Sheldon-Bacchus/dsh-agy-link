@@ -374,3 +374,47 @@ test('EventMapper flushes cross-step fragment tails and avoids duplicate notices
   assert.equal(out, sanitizeStreamedUrls(line))
   assert.equal((out.match(/链接过长已截断/g) ?? []).length, 1)
 })
+
+test('escaped parens, inline backtick code spans, interleaved steps, and result fallback stay bounded', () => {
+  // Backslash-escaped `\)` inside ordinary Markdown URL destination
+  const escaped = `[A](https://example.org/a\\)b/${'x'.repeat(350_000)}) end`
+  const outEsc = sanitizeStreamedUrls(escaped)
+  assert.ok(outEsc.length <= STREAMED_URL_MAX_LENGTH + 32, `escaped len=${outEsc.length}`)
+  assert.ok(outEsc.endsWith(`)${URL_TRUNCATED_NOTICE} end`), `escaped tail=${outEsc.slice(-32)}`)
+
+  // Inline ```txt``` span at line start must not act as an unclosed fenced code block
+  const inlineCode = `\`\`\`txt\`\`\`\n[A](${urlWithLength(GROUNDING_PREFIX, 350_000)}) end`
+  const outCode = sanitizeStreamedUrls(inlineCode)
+  assert.ok(outCode.length <= GROUNDING_URL_MAX_LENGTH + 64, `inlineCode len=${outCode.length}`)
+  assert.ok(outCode.endsWith(`)${URL_TRUNCATED_NOTICE} end`))
+
+  // Interleaved steps: s1 runaway -> s2 text -> s1 continues dropping the same URL
+  const interleaved = new EventMapper({ runId: 'r-interleave', cutOnTool: true })
+  const part1 = `[A](${urlWithLength(GROUNDING_PREFIX, 2000)}`
+  const part2 = 'x'.repeat(350_000) + ') done'
+  const iChunks = [
+    ...interleaved.map({ kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: part1 }, 0),
+    ...interleaved.map({ kind: 'step', stepKey: 's2', stepKind: 'text', fragment: true, text: ' [note]' }, 1),
+    ...interleaved.map({ kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: part2 }, 2),
+    ...interleaved.map(resultEvent(3), 3),
+  ] as unknown as { type: string; text?: string }[]
+  const iOut = textDeltas(iChunks)
+  assert.ok(iOut.length <= GROUNDING_URL_MAX_LENGTH + 80, `interleaved len=${iOut.length}`)
+  assert.ok(iOut.endsWith(' done'), `interleaved tail=${iOut.slice(-40)}`)
+
+  // Result-only fallback (no text steps) also runs through the URL breaker
+  const resOnly = new EventMapper({ runId: 'r-result-only', cutOnTool: true })
+  const rOut = textDeltas(
+    [
+      ...resOnly.map(
+        { ...resultEvent(0), response: `[A](${urlWithLength(GROUNDING_PREFIX, 350_000)}) end` },
+        0,
+      ),
+    ] as unknown as {
+      type: string
+      text?: string
+    }[],
+  )
+  assert.ok(rOut.length <= GROUNDING_URL_MAX_LENGTH + 40, `result-only len=${rOut.length}`)
+  assert.ok(rOut.endsWith(`)${URL_TRUNCATED_NOTICE} end`))
+})

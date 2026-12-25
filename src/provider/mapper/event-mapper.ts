@@ -193,15 +193,25 @@ export class EventMapper {
 
   private feedUrlBreaker(stepKey: string, text: string): string {
     if (text === '') return ''
-    const prefix =
-      this.activeUrlBreakerKey !== null && this.activeUrlBreakerKey !== stepKey ? this.flushUrlBreakerTail() : ''
+    const prevKey = this.activeUrlBreakerKey
+    const prefix = prevKey !== null && prevKey !== stepKey ? this.flushUrlBreakerSchemeTail(prevKey) : ''
     let breaker = this.urlBreakers.get(stepKey)
     if (!breaker) {
+      if (this.urlBreakers.size >= 32) {
+        const oldest = this.urlBreakers.keys().next().value
+        if (oldest !== undefined) this.urlBreakers.delete(oldest)
+      }
       breaker = new StreamUrlCircuitBreaker()
       this.urlBreakers.set(stepKey, breaker)
     }
     this.activeUrlBreakerKey = stepKey
     return prefix + breaker.feed(text)
+  }
+
+  private flushUrlBreakerSchemeTail(key: string): string {
+    const breaker = this.urlBreakers.get(key)
+    if (!breaker) return ''
+    return breaker.flushPendingScheme()
   }
 
   private flushUrlBreakerTail(): string {
@@ -582,7 +592,7 @@ export class EventMapper {
       // tool timed out mid-run or network closed after generation). Keep the answer,
       // surface the error as a reasoning annotation, and finish normally.
       if (ev.response === '') return
-      const respText = formatAssistantText(ev.response, this.opts.mediaBaseUrl)
+      const respText = formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl)
       if (!this.sawTextStep) {
         yield* this.ensureBlock('text')
         const d = this.appendDelta(respText)
@@ -596,7 +606,7 @@ export class EventMapper {
       }
     } else if (!this.sawTextStep && ev.response !== '') {
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(formatAssistantText(ev.response, this.opts.mediaBaseUrl))
+      const d = this.appendDelta(formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl))
       if (d) yield d
     }
     yield* this.flushBridgedRepeat()
