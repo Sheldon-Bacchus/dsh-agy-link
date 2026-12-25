@@ -399,9 +399,19 @@ export class EventMapper {
           }
         } else {
           // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
-          // Snapshots are sanitized statelessly: the truncated prefix is stable as
-          // the snapshot grows, so suffixDelta stops emitting once the breaker trips.
-          this.dropUrlBreaker(ev.stepKey)
+          // If a different step left buffered fragment bytes (e.g. a trailing `h`),
+          // flush them before emitting the new step's snapshot. If the same step
+          // transitions from fragments to a full snapshot, discard its held tail so
+          // the snapshot's suffixDelta stays exact without duplicating notices.
+          if (this.activeUrlBreakerKey !== null && this.activeUrlBreakerKey !== ev.stepKey) {
+            yield* this.flushPendingEmbed()
+          } else {
+            this.pendingWarnFrag = ''
+            this.pendingEmbedFrag = ''
+            this.pendingLinkFrag = ''
+            this.pendingLeadingWs = ''
+            this.dropUrlBreaker(ev.stepKey)
+          }
           const cleaned = stripQuotaBannerLines(sanitizeStreamedUrls(ev.text))
           if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
             this.sawTextStep = true

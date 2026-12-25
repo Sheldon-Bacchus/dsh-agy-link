@@ -53,8 +53,10 @@ export class StreamUrlCircuitBreaker {
   private urlLen = 0
   private urlPrefix = ''
   private urlGrounding: 0 | 1 | 2 = 0
+  private urlParenDepth = 0
   private dropKind: UrlKind = 'bare'
   private dropAngle = false
+  private dropParenDepth = 0
   // Incomplete `h` / `http:/` tail held at a chunk boundary.
   private schemeBuf = ''
   /** Last 3 emitted chars, used to recognise `](` / `](<` before a URL. */
@@ -108,8 +110,10 @@ export class StreamUrlCircuitBreaker {
     this.urlLen = 0
     this.urlPrefix = ''
     this.urlGrounding = 0
+    this.urlParenDepth = 0
     this.dropKind = 'bare'
     this.dropAngle = false
+    this.dropParenDepth = 0
     this.schemeBuf = ''
     this.tail = ''
   }
@@ -281,6 +285,7 @@ export class StreamUrlCircuitBreaker {
     this.urlLen = scheme.length
     this.urlPrefix = text.slice(i, i + scheme.length).toLowerCase()
     this.urlGrounding = 0
+    this.urlParenDepth = 0
     this.emit(out, text.slice(i, i + scheme.length))
     this.mode = 'url'
     return i + scheme.length
@@ -288,18 +293,24 @@ export class StreamUrlCircuitBreaker {
 
   private consumeUrl(text: string, i: number, out: string[]): number {
     const ch = text.charAt(i)
-    if (isAsciiWhitespace(ch) || ch === ')' || (this.urlAngle && ch === '>')) {
+    const isParenClose = !this.urlAngle && ch === ')'
+    if (isAsciiWhitespace(ch) || (this.urlAngle && ch === '>') || (isParenClose && this.urlParenDepth === 0)) {
       this.emit(out, ch)
       if (ch === '\n') this.enterLineStart()
       this.mode = 'normal'
       this.urlKind = 'bare'
       this.urlAngle = false
+      this.urlParenDepth = 0
       return i + 1
     }
     const limit = this.urlGrounding === 1 ? GROUNDING_URL_MAX_LENGTH : STREAMED_URL_MAX_LENGTH
     if (this.urlLen >= limit) {
       this.truncateCurrentUrl(out)
       return i
+    }
+    if (!this.urlAngle) {
+      if (ch === '(') this.urlParenDepth++
+      else if (ch === ')' && this.urlParenDepth > 0) this.urlParenDepth--
     }
     if (this.urlGrounding !== 1 && this.urlPrefix.length < URL_PREFIX_SCAN_LENGTH) {
       this.urlPrefix += ch.toLowerCase()
@@ -316,12 +327,14 @@ export class StreamUrlCircuitBreaker {
     this.emit(out, URL_TRUNCATED_NOTICE)
     this.dropKind = this.urlKind
     this.dropAngle = this.urlAngle
+    this.dropParenDepth = this.urlParenDepth
     this.mode = 'drop'
     this.urlKind = 'bare'
     this.urlAngle = false
     this.urlLen = 0
     this.urlPrefix = ''
     this.urlGrounding = 0
+    this.urlParenDepth = 0
   }
 
   private consumeDrop(text: string, i: number, out: string[]): number {
@@ -336,13 +349,27 @@ export class StreamUrlCircuitBreaker {
             continue
           }
           if (!ws) continue
+        } else if (ch === '(') {
+          this.dropParenDepth++
+          continue
         } else if (ch === ')') {
+          if (this.dropParenDepth > 0) {
+            this.dropParenDepth--
+            continue
+          }
           this.mode = 'normal'
           this.dropKind = 'bare'
+          this.dropParenDepth = 0
           return i
         } else if (!ws) {
           continue
         }
+      } else if (ch === '(') {
+        this.dropParenDepth++
+        continue
+      } else if (ch === ')' && this.dropParenDepth > 0) {
+        this.dropParenDepth--
+        continue
       } else if (!ws && ch !== ')') {
         continue
       }
@@ -351,6 +378,7 @@ export class StreamUrlCircuitBreaker {
       this.mode = 'normal'
       this.dropKind = 'bare'
       this.dropAngle = false
+      this.dropParenDepth = 0
       return i
     }
     return i

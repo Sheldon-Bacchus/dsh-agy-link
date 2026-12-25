@@ -329,3 +329,48 @@ test('EventMapper keeps streaming reasoning and later text after a truncated run
     .join('')
   assert.equal(reasoning, 'reasoning after truncation')
 })
+
+test('balanced parentheses inside runaway URLs do not leak past the cap', () => {
+  const withParenBeforeCap = `[A](https://example.org/a(b)/${'x'.repeat(350_000)}) end`
+  const outA = sanitizeStreamedUrls(withParenBeforeCap)
+  assert.ok(outA.length <= STREAMED_URL_MAX_LENGTH + 32, `unexpected length ${outA.length}`)
+  assert.ok(outA.endsWith(`)${URL_TRUNCATED_NOTICE} end`), `unexpected tail: ${outA.slice(-32)}`)
+
+  const withParenAfterCap = `[A](https://example.org/${'x'.repeat(4200)}(a)${'y'.repeat(350_000)}) end`
+  const outB = sanitizeStreamedUrls(withParenAfterCap)
+  assert.ok(outB.length <= STREAMED_URL_MAX_LENGTH + 32, `unexpected length ${outB.length}`)
+  assert.ok(outB.endsWith(`)${URL_TRUNCATED_NOTICE} end`), `unexpected tail: ${outB.slice(-32)}`)
+})
+
+test('EventMapper flushes cross-step fragment tails and avoids duplicate notices on fragment->snapshot', () => {
+  const cross = new EventMapper({ runId: 'r-cross', cutOnTool: true })
+  const crossChunks = [
+    ...cross.map({ kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: 'English' }, 0),
+    ...cross.map({ kind: 'step', stepKey: 's2', stepKind: 'text', fragment: false, text: ' word' }, 1),
+    ...cross.map(resultEvent(2), 2),
+  ] as unknown as { type: string; text?: string }[]
+  assert.equal(textDeltas(crossChunks), 'English word')
+
+  const line = `[NewsBreak](${urlWithLength(GROUNDING_PREFIX, 2400)}) after.`
+  const same = new EventMapper({ runId: 'r-same', cutOnTool: true })
+  const sameChunks: { type: string; text?: string }[] = []
+  const half = line.slice(0, 1500)
+  for (let i = 0; i < half.length; i += 200) {
+    sameChunks.push(
+      ...(same.map(
+        { kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: half.slice(i, i + 200) },
+        0,
+      ) as unknown as { type: string; text?: string }[]),
+    )
+  }
+  sameChunks.push(
+    ...(same.map(
+      { kind: 'step', stepKey: 's1', stepKind: 'text', fragment: false, text: line },
+      1,
+    ) as unknown as { type: string; text?: string }[]),
+  )
+  sameChunks.push(...(same.map(resultEvent(2), 2) as unknown as { type: string; text?: string }[]))
+  const out = textDeltas(sameChunks)
+  assert.equal(out, sanitizeStreamedUrls(line))
+  assert.equal((out.match(/链接过长已截断/g) ?? []).length, 1)
+})
