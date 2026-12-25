@@ -112,37 +112,54 @@ test('selectedModels accepts string arrays, drops junk, and env wins as a comma 
   assert.deepEqual(resolveConfig({ selectedModels: ['entry-model'] }, { DSH_AGY_SELECTED_MODELS: ' , ' }, {}).selectedModels, ['entry-model'])
 })
 
-test('showHeaderBadge, showTranslateAction, showOrchestration, nativeSubagents default to true, accept overrides and env', () => {
+test('showHeaderBadge, showTranslateAction, showOrchestration, nativeSubagents, nativeSwarm default to true, accept overrides and env', () => {
   assert.equal(defaultConfig().showHeaderBadge, true)
   assert.equal(defaultConfig().showTranslateAction, true)
   assert.equal(defaultConfig().showOrchestration, true)
   assert.equal(defaultConfig().nativeSubagents, true)
+  assert.equal(defaultConfig().nativeSwarm, true)
 
   const hiddenAll = resolveConfig({
     showHeaderBadge: false,
     showTranslateAction: false,
     showOrchestration: false,
     nativeSubagents: false,
+    nativeSwarm: false,
   }, {}, {})
   assert.equal(hiddenAll.showHeaderBadge, false)
   assert.equal(hiddenAll.showTranslateAction, false)
   assert.equal(hiddenAll.showOrchestration, false)
   assert.equal(hiddenAll.nativeSubagents, false)
+  assert.equal(hiddenAll.nativeSwarm, false)
 
   const envOverride = resolveConfig({}, {
     DSH_AGY_SHOW_HEADER_BADGE: 'off',
     DSH_AGY_SHOW_TRANSLATE_ACTION: 'false',
     DSH_AGY_SHOW_ORCHESTRATION: '0',
     DSH_AGY_NATIVE_SUBAGENTS: 'no',
+    DSH_AGY_NATIVE_SWARM: 'no',
   }, {})
   assert.equal(envOverride.showHeaderBadge, false)
   assert.equal(envOverride.showTranslateAction, false)
   assert.equal(envOverride.showOrchestration, false)
   assert.equal(envOverride.nativeSubagents, false)
+  assert.equal(envOverride.nativeSwarm, false)
 
-  const overrideWins = resolveConfig({ showHeaderBadge: false, showOrchestration: false }, {}, { showHeaderBadge: true, showOrchestration: true })
+  const overrideWins = resolveConfig(
+    { showHeaderBadge: false, showOrchestration: false, nativeSwarm: false },
+    {},
+    { showHeaderBadge: true, showOrchestration: true, nativeSwarm: true },
+  )
   assert.equal(overrideWins.showHeaderBadge, true)
   assert.equal(overrideWins.showOrchestration, true)
+  assert.equal(overrideWins.nativeSwarm, true, 'explicit override wins over entry')
+
+  const envWins = resolveConfig(
+    { nativeSwarm: false },
+    { DSH_AGY_NATIVE_SWARM: 'no' },
+    { nativeSwarm: true },
+  )
+  assert.equal(envWins.nativeSwarm, false, 'env wins over override')
 })
 
 test('translateDisplay defaults to card; every layer can choose replace; junk keeps the default', () => {

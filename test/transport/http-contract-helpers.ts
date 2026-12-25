@@ -198,6 +198,7 @@ export const BASE_CONFIG: Record<string, unknown> = {
   showTranslateAction: true,
   showOrchestration: true,
   nativeSubagents: true,
+  nativeSwarm: true,
   builtInMediaPreviewOnly: false,
   enhanceMediaLinks: true,
   mcpEagerTools: '',

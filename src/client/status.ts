@@ -140,6 +140,7 @@ export interface StatusPayload {
 	showOrchestration?: boolean;
 	showDecisionChips?: boolean;
 	nativeSubagents?: boolean;
+	nativeSwarm?: boolean;
 	builtInMediaPreviewOnly?: boolean;
 	enhanceMediaLinks?: boolean;
 	poolWideCatalog?: boolean;

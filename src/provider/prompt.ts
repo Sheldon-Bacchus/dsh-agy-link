@@ -1,5 +1,5 @@
 import { projectStepTools } from '../common/bridge-tools.ts'
-import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
+import { buildNativePolicyNotice, isSwarmSlashCommand } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 import { transferReceipt } from './context-transfer-file.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
@@ -170,6 +170,9 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   let prompt = branch.prompt
   const leadingSlash = !isAux && !isImage && !isTranslateSession ? extractLeadingAgySlash(prompt) : null
   if (leadingSlash) prompt = leadingSlash.rest
+  if (leadingSlash && !cfg.nativeSwarm && isSwarmSlashCommand(leadingSlash.commandLine)) {
+    throw new LlmError('Native AGY swarm is disabled (nativeSwarm=false). Enable it in DSH settings before using /swarm.', Err.AGY_ERROR)
+  }
 
   let historicalStagedIds: string[] = []
   let coveredHistory = false
@@ -201,7 +204,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
   const bridge = bridgeRouting(input)
-  const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
+  const nativePolicyNotice = !isAux ? buildNativePolicyNotice({ nativeSubagents: cfg.nativeSubagents, nativeSwarm: cfg.nativeSwarm }) : null
+  const subagentHint = nativePolicyNotice ? `${nativePolicyNotice}\n\n` : ''
   const routing = (bridge?.hint ?? '') + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids

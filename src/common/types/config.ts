@@ -376,6 +376,12 @@ export interface PluginConfig {
    */
   nativeSubagents: boolean
   /**
+   * Allow AGY's native swarm tools (`swarm`, `swarm_wait`) and the
+   * `/swarm` / `/aswarm` slash commands (default: true). Set false to prohibit
+   * native swarm orchestration so DSH owns delegation.
+   */
+  nativeSwarm: boolean
+  /**
    * Markdown decision quick-fill chips & `[1][2][3]` bracket option cards (default: false).
    * Opt-in because DSH's native `ask_user_question` popup (`askQuestionBridge`) already
    * handles real questions without rewriting assistant Markdown. Set true to mount

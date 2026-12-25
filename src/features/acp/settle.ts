@@ -443,6 +443,7 @@ function isTurnPoisoned(proc: AcpProcess, sid: string, res: AcpPromptOutcome): b
 
 
 function shouldRetryEmptyAcpOnCli(input: AttemptInput, result: AcpPromptOutcome): boolean {
+  if (!input.isAux && input.cfg.nativeSwarm === false) return false
   const failure = result.failure
   return (
     failure !== null &&

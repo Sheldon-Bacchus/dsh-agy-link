@@ -42,9 +42,18 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedNativeTool, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import type { NativeToolPolicy } from '../../common/subagent-policy.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError, needsSharedSlot } from './auth-heal.ts'
+
+function nativePolicyOf(cfg: { nativeSubagents: boolean; nativeSwarm: boolean }): NativeToolPolicy {
+  return { nativeSubagents: cfg.nativeSubagents, nativeSwarm: cfg.nativeSwarm }
+}
+
+function acpCallId(update: Record<string, unknown>): string | undefined {
+  return typeof update.toolCallId === 'string' ? update.toolCallId : undefined
+}
 
 /** Drive one prompt and classify what happened. Never settles, never cleans up. */
 async function runAcpPrompt(opts: {
@@ -141,7 +150,7 @@ async function runAcpPrompt(opts: {
   }
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
-  let warnedRestrictedSubagent = false
+  const warnedRestrictedCalls = new Set<string>()
   let holdTracker: AcpAsyncHoldTracker | null = null
   try {
     subTracker?.start()
@@ -168,9 +177,7 @@ async function runAcpPrompt(opts: {
         else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') { sawThinking = true; trailingSawThinking = true }
         else if (ev.stepKind === 'tool') {
           sawTools = true; trailingSawText = false; trailingSawThinking = false
-          if (!cfg.nativeSubagents && !input.isAux) {
-            warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, warnedRestrictedSubagent, deps.log)
-          }
+          if (!input.isAux && (!cfg.nativeSubagents || !cfg.nativeSwarm)) maybeWarnRestrictedNativeTool(ev.tool?.name, nativePolicyOf(cfg), recorder.rec, warnedRestrictedCalls, acpCallId(update), deps.log)
         }
       }
       recorder.rec.append(ev)

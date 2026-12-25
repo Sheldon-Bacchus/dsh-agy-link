@@ -257,7 +257,7 @@ export function resolveConfig(
     showHeaderBadge: asBool(get('showHeaderBadge')) ?? base.showHeaderBadge,
     showTranslateAction: asBool(get('showTranslateAction')) ?? base.showTranslateAction,
     showOrchestration: asBool(get('showOrchestration')) ?? base.showOrchestration,
-    nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents,
+    nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents, nativeSwarm: asBool(get('nativeSwarm')) ?? base.nativeSwarm,
     showDecisionChips: asBool(get('showDecisionChips')) ?? base.showDecisionChips,
     poolWideCatalog: asBool(get('poolWideCatalog')) ?? base.poolWideCatalog,
     imageModel: asString(get('imageModel')) ?? base.imageModel,
@@ -496,6 +496,7 @@ export function resolveConfig(
     if (so !== undefined) cfg.showOrchestration = so
   }
   if (env.DSH_AGY_NATIVE_SUBAGENTS !== undefined) cfg.nativeSubagents = asBool(env.DSH_AGY_NATIVE_SUBAGENTS) ?? cfg.nativeSubagents
+  if (env.DSH_AGY_NATIVE_SWARM !== undefined) cfg.nativeSwarm = asBool(env.DSH_AGY_NATIVE_SWARM) ?? cfg.nativeSwarm
   if (env.DSH_AGY_SHOW_DECISION_CHIPS !== undefined) cfg.showDecisionChips = asBool(env.DSH_AGY_SHOW_DECISION_CHIPS) ?? cfg.showDecisionChips
   if (env.DSH_AGY_POOL_WIDE_CATALOG !== undefined) {
     const pwc = asBool(env.DSH_AGY_POOL_WIDE_CATALOG)

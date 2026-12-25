@@ -7,6 +7,7 @@ import { PROVIDER_ID } from '../common/types.ts'
 import { handleGoal } from './commands/session.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './commands/shared.ts'
 import { handleCompact, handleFork, handleLearn } from './commands/slash-bridge.ts'
+import { isSwarmSlashCommand } from '../common/subagent-policy.ts'
 
 export { DIRECT_AGY_SLASH_COMMANDS }
 
@@ -132,7 +133,10 @@ function buildDirectSpec(
   }
 }
 
-function formatSwarmForward(raw: string, deps: CommandDeps): string {
+function formatSwarmForward(raw: string, deps: CommandDeps): string | CommandResult {
+  if (deps.cfg().nativeSwarm === false) {
+    return err('Native AGY swarm is disabled (nativeSwarm=false). Enable it in DSH settings before using /aswarm.')
+  }
   const notes = ['dsh-agy-link: keep worker concurrency compact under shared credential slots.']
   if (!deps.cfg().backgroundWakeup) {
     notes.push('backgroundWakeup is off — enable `/agy wakeup on` if detached workers should auto-wake this session.')
@@ -158,6 +162,9 @@ function formatRawCmd(raw: string, deps: CommandDeps): string | CommandResult {
   const m = /^(\/[a-z][a-z0-9_-]*)(?:[ \t]+([\s\S]*))?$/i.exec(normalized)
   if (!m) {
     return err('Invalid slash command syntax. Expected `/acmd </command> [args]` (single-segment command name).')
+  }
+  if (deps.cfg().nativeSwarm === false && isSwarmSlashCommand(normalized)) {
+    return err('Native AGY swarm is disabled (nativeSwarm=false). Enable it in DSH settings before invoking /swarm.')
   }
   return normalized
 }

@@ -73,7 +73,7 @@ test('/config is POST-only and validates keys before writing', async () => {
   assert.equal(pickerEvents, 1, 'warmupModels writes must not announce the picker update')
 
   // issue #105 / #258: UI visibility switches are settable through the guarded endpoint.
-  for (const [key, value] of [['showHeaderBadge', false], ['showTranslateAction', false], ['nativeSubagents', false], ['translateDisplay', 'replace'], ['btwModel', 'gemini-4-hydrogen'], ['btwEffort', 'medium']] as const) {
+  for (const [key, value] of [['showHeaderBadge', false], ['showTranslateAction', false], ['nativeSubagents', false], ['nativeSwarm', false], ['translateDisplay', 'replace'], ['btwModel', 'gemini-4-hydrogen'], ['btwEffort', 'medium']] as const) {
     const res = await invoke(route, fakeReq('POST', '/', { key, value }))
     assert.equal(res.status(), 200, key + ' must be an allowed config key')
     assert.deepEqual(res.json(), { ok: true, key, value })

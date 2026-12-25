@@ -1,6 +1,12 @@
 // Small pure formatting and staging helpers for one ACP turn.
 import { readFile } from 'node:fs/promises'
-import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
+import {
+  formatRestrictedNativeToolWarning,
+  formatRestrictedSubagentWarning,
+  isRestrictedNativeSubagentTool,
+  isRestrictedNativeTool,
+  type NativeToolPolicy,
+} from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { AcpProcess } from './client.ts'
@@ -59,13 +65,16 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
 export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: { nativeSubagents?: boolean; nativeSwarm?: boolean } },
   deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
-  if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
-    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName)))
+  if (!input.isAux && (input.cfg?.nativeSubagents === false || input.cfg?.nativeSwarm === false) && typeof proc.setPermissionDenier === 'function') {
+    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeTool(toolName, {
+      nativeSubagents: input.cfg?.nativeSubagents !== false,
+      nativeSwarm: input.cfg?.nativeSwarm !== false,
+    })))
   }
   if (
     !input.isAux
@@ -131,6 +140,31 @@ export function maybeWarnRestrictedSubagent(
   })
   log?.(`acp: ${text}`)
   return true
+}
+
+/** Record one observed warning per call id when agy emits a restricted native tool call. */
+export function maybeWarnRestrictedNativeTool(
+  toolName: string | undefined,
+  policy: NativeToolPolicy,
+  rec: Pick<RunRecording, 'append'>,
+  warnedCalls: Set<string>,
+  callId: string | undefined,
+  log?: (msg: string) => void,
+): void {
+  if (!toolName || !isRestrictedNativeTool(toolName, policy)) return
+  const key = callId && callId.trim() !== '' ? callId : toolName.trim().toLowerCase()
+  if (warnedCalls.has(key)) return
+  warnedCalls.add(key)
+  const text = formatRestrictedNativeToolWarning(toolName, policy)
+  rec.append({
+    kind: 'step',
+    stepKey: `acp-native-tool-disabled:${key}`,
+    stepKind: policy.nativeSubagents === false && isRestrictedNativeSubagentTool(toolName) ? 'subagent' : 'tool',
+    text,
+    state: 'ERROR',
+    raw: { tool: toolName, observed: true, ...(callId ? { callId } : {}) },
+  })
+  log?.(`acp: ${text}`)
 }
 
 /** Compute per-turn idle, long-tool, max-turn, and schedule-release budgets. */

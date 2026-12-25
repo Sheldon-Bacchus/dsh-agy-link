@@ -556,24 +556,24 @@ export async function* runAgyAttempt(
     if (ok) attemptInput.tokenRefreshedFor = attemptInput.account.id
   }
   const effectiveAgySettings = resolveEffectiveAgySettings(attemptInput)
-  // Orchestrator-only overrides are written to the account's settings.json by
-  // the ACP path itself, so they no longer force the batch CLI (issue #204).
-  // Free-form agySettings still do: persisting them would outlive one call.
+  // Orchestrator-only overrides are persisted by the ACP path itself (issue #204);
+  // free-form agySettings still force the batch CLI since they would outlive one call.
   const acpCoversSettings = orchestratorSettingsCoveredByAcp(attemptInput)
   if ((attemptInput.transport ?? attemptInput.cfg.transport) === 'acp' && deps.runAcp && !attemptInput.jsonSchema && (!effectiveAgySettings || acpCoversSettings)) {
     const acpRec = await deps.runAcp(deps, attemptInput, slot).catch(() => null)
-    if (acpRec !== null) {
-      return acpRec
-    }
+    if (acpRec !== null) return acpRec
     if (input.binding && !attemptInput.binding) {
-      // ACP invalidated the saved conversation. If the prompt omitted system
-      // sections that cannot be restored, fail cleanly instead of sending half a prompt.
+      // ACP invalidated the saved conversation: fail cleanly rather than send half a prompt.
       if (input.systemWatermarks?.nextSystemHash && !attemptInput.systemWatermarks?.nextSystemHash) {
         slot.releaseOnce()
         deps.clearInFlightPrompt(input.sessionKey, attemptInput.prompt)
         throw new LlmError('Unable to restore the full prompt after ACP session reset', Err.PROCESS_EXIT)
       }
     }
+  }
+  if (!attemptInput.isAux && attemptInput.cfg.nativeSwarm === false) {
+    slot.releaseOnce(); deps.clearInFlightPrompt(input.sessionKey, attemptInput.prompt)
+    throw new LlmError('Native AGY swarm is disabled (nativeSwarm=false); CLI transport/fallback cannot enforce ACP permission denial.', Err.PROCESS_EXIT)
   }
   if (attemptInput.cliPromptPlan) await prepareCliFallback(attemptInput, deps, slot)
   // Bind the recorder only once CLI actually runs, on the post-failover account.
