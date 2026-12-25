@@ -127,6 +127,8 @@ export class EventMapper {
   private pendingLeadingWs = ''
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
+  /** Coalesce adjacent identical bridged `dsh-tools-*` summaries inside one reasoning block. */
+  private bridgedRepeat: { tool: string; status: 'ok' | 'error' | 'cancelled'; count: number } | null = null
   /** The span's last tool step: a trailing `ask_question` becomes the host's question card. */
   private lastToolStep: AskStepLike | null = null
 
@@ -176,10 +178,21 @@ export class EventMapper {
     this.pendingLeadingWs = ''
   }
 
+  private *flushBridgedRepeat(): Generator<StreamChunk> {
+    if (this.bridgedRepeat === null) return
+    const { count } = this.bridgedRepeat
+    this.bridgedRepeat = null
+    if (this.openType !== 'reasoning') return
+    const d = this.appendDelta(count > 1 ? ` (×${count})\n` : '\n')
+    if (d) yield d
+  }
+
   private *ensureBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
     if (this.openType === type) return
     if (this.openType === 'text' && type !== 'text') {
       yield* this.flushPendingEmbed()
+    } else if (this.openType === 'reasoning' && type !== 'reasoning') {
+      yield* this.flushBridgedRepeat()
     }
     const close = this.closeOpen()
     if (close) yield close
@@ -372,6 +385,7 @@ export class EventMapper {
         // text block, which broke the assistant's markdown mid-sentence).
         if (ev.stepKind === 'subagent' && ev.text.startsWith('[后台任务 · ')) return
         yield* this.ensureBlock('reasoning')
+        yield* this.flushBridgedRepeat()
         if (ev.stepKind === 'thinking') {
           const dbThought = this.opts.resolvedThoughts?.get(absIndex)
           if (dbThought && dbThought.trim() !== '') {
@@ -413,13 +427,15 @@ export class EventMapper {
         //     write_to_file) emit no output property on success.
         // Therefore, a step is complete if state is DONE/ERROR, or if output/error
         // was recorded (for older agy versions or mocks where state is omitted).
-        const isCompleted =
+        const isTerminal =
           ev.state === 'DONE' ||
           ev.state === 'ERROR' ||
           ev.state === 'CANCELED' ||
           ev.state === 'CANCELLED' ||
-          (ev.state === 'RUNNING' && this.opts.useCodeWrapper !== true) ||
           (ev.state === undefined && (ev.tool.output !== undefined || ev.tool.error !== undefined))
+        const isCompleted =
+          isTerminal ||
+          (ev.state === 'RUNNING' && this.opts.useCodeWrapper !== true)
         if (!isCompleted) {
           // While a step is ACTIVE the turn shows no content of its own. It used
           // to append a `[agy tool running: …]` note into the reasoning block as
@@ -431,6 +447,39 @@ export class EventMapper {
           // progress surface this mapper needs.
           return
         }
+        // A mirror cut closes the host step while the same ACP prompt can still issue
+        // bridged `dsh-tools-*` calls (causing `no-step-binding`). Keep the step open
+        // and record a compact terminal-only summary line in reasoning instead.
+        const unwrapped = unwrapMcpTool(ev.tool.name, this.opts.resolvedFullArgs?.get(absIndex) ?? ev.tool.args)
+        if (unwrapped.server && /^dsh-tools-\d+-[a-f0-9]+$/.test(unwrapped.server)) {
+          if (!isTerminal) return
+          if (this.announcedTools.has(ev.stepKey)) return
+          this.announcedTools.add(ev.stepKey)
+          if (this.opts.supportsAskUser && trailingAskQuestions(ev) !== null) return
+          const safeTool = unwrapped.tool.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 64) || 'tool'
+          const status: 'ok' | 'error' | 'cancelled' =
+            ev.state === 'ERROR' || (ev.tool.error !== undefined && ev.tool.error !== '')
+              ? 'error'
+              : ev.state === 'CANCELED' || ev.state === 'CANCELLED'
+                ? 'cancelled'
+                : 'ok'
+          if (
+            this.openType === 'reasoning' &&
+            this.bridgedRepeat !== null &&
+            this.bridgedRepeat.tool === safeTool &&
+            this.bridgedRepeat.status === status
+          ) {
+            this.bridgedRepeat.count++
+            return
+          }
+          yield* this.flushBridgedRepeat()
+          yield* this.ensureBlock('reasoning')
+          const prefix = this.openAcc !== '' && !this.openAcc.endsWith('\n') ? '\n' : ''
+          this.bridgedRepeat = { tool: safeTool, status, count: 1 }
+          const d = this.appendDelta(`${prefix}[dsh tool] ${safeTool} (${status})`)
+          if (d) yield d
+          return
+        }
         if (ev.state === 'RUNNING' && (ev.tool.output === undefined || ev.tool.output === '')) {
           ev.tool.output = ev.text !== '' ? ev.text : formatRunningToolFallback(ev.tool.name, ev.tool.args)
         }
@@ -439,12 +488,10 @@ export class EventMapper {
         // agy's question becomes the host's own card at the result: let the span run on
         // instead of cutting a mirror card that would ask the same thing twice.
         if (this.opts.supportsAskUser && trailingAskQuestions(ev) !== null) return
-        // A mirror cut closes the host step while the same ACP prompt can still issue calls.
-        const { server } = unwrapMcpTool(ev.tool.name, this.opts.resolvedFullArgs?.get(absIndex) ?? ev.tool.args)
-        if (server && /^dsh-tools-\d+-[a-f0-9]+$/.test(server)) return
         if (!this.canCutOnTool()) return // auxiliary calls or unavailable agy_tool mirror: do not emit doomed tool-call
         yield* this.flushBannerOnlyThoughts()
         yield* this.flushPendingEmbed()
+        yield* this.flushBridgedRepeat()
         // Cut the span: close any open block, then one tool-call block.
         const close = this.closeOpen()
         if (close) yield close
@@ -489,6 +536,7 @@ export class EventMapper {
       }
       if (ev.error !== undefined && ev.error !== '') {
         yield* this.ensureBlock('reasoning')
+        yield* this.flushBridgedRepeat()
         const d = this.appendDelta('[agy finished with error] ' + ev.error + '\n')
         if (d) yield d
       }
@@ -497,6 +545,7 @@ export class EventMapper {
       const d = this.appendDelta(formatAssistantText(ev.response, this.opts.mediaBaseUrl))
       if (d) yield d
     }
+    yield* this.flushBridgedRepeat()
     const close = this.closeOpen()
     if (close) yield close
     const resultUsage = this.opts.usage?.consumeSpanUsage
@@ -577,6 +626,7 @@ export class EventMapper {
   ): Generator<StreamChunk> {
     if (this.finished) return
     yield* this.flushPendingEmbed()
+    yield* this.flushBridgedRepeat()
     const close = this.closeOpen()
     if (close) yield close
     // Prefer the unconsumed span sample (#161 multi-cut accounting); fall back
