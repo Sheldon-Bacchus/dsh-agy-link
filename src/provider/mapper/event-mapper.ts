@@ -14,6 +14,7 @@
 // derived cursor. Text/reasoning streaming and the result envelope behave
 // as before; thinking-only turns stay token-annotated because agy print
 // mode never streams the thoughts themselves.
+import { unwrapMcpTool } from '../mirror/args.ts'
 import type { LlmFailure, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { isAgyFailureBanner, isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
 import { type CompactionNotice, renderCompactionMarker } from '../../common/compaction.ts'
@@ -438,6 +439,9 @@ export class EventMapper {
         // agy's question becomes the host's own card at the result: let the span run on
         // instead of cutting a mirror card that would ask the same thing twice.
         if (this.opts.supportsAskUser && trailingAskQuestions(ev) !== null) return
+        // A mirror cut closes the host step while the same ACP prompt can still issue calls.
+        const { server } = unwrapMcpTool(ev.tool.name, this.opts.resolvedFullArgs?.get(absIndex) ?? ev.tool.args)
+        if (server && /^dsh-tools-\d+-[a-f0-9]+$/.test(server)) return
         if (!this.canCutOnTool()) return // auxiliary calls or unavailable agy_tool mirror: do not emit doomed tool-call
         yield* this.flushBannerOnlyThoughts()
         yield* this.flushPendingEmbed()
