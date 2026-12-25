@@ -21,6 +21,7 @@ import { installTranslationUi } from './translate.ts';
 import { installAcpCards } from './acp-notice.ts';
 import { installBtwUi } from './btw.ts';
 import { installAgySlashUi } from './slash-commands.ts';
+import { installPtcTraceTail } from './ptc-trace.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
 import { installSettingsNavIcon } from './icons.ts';
@@ -70,6 +71,20 @@ function mountDecisionChips(): () => void {
 		unsubscribe();
 		if (dispose !== null) { dispose(); dispose = null; }
 	};
+}
+
+/** Install one optional slot contributor without taking the client apply down. */
+function optionalInstall(
+	install: (ctx: never, localeNs: string) => () => void,
+	label: string,
+	ctx: ClientContext,
+): () => void {
+	try {
+		return install(ctx as never, NS);
+	} catch (e) {
+		console.warn(`[dsh-agy-link] ${label}:`, e);
+		return () => {};
+	}
 }
 
 export function apply(ctx: ClientContext): void {
@@ -273,25 +288,12 @@ export function apply(ctx: ClientContext): void {
 	ctx.effect(() => {
 		try {
 			const dispose = installTranslationUi(ctx as never, NS);
-			let disposeAcp = () => {};
-			try {
-				disposeAcp = installAcpCards(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] ACP cards unavailable:', e);
-			}
-			let disposeBtw = () => {};
-			try {
-				disposeBtw = installBtwUi(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] btw UI unavailable:', e);
-			}
-			let disposeSlash = () => {};
-			try {
-				disposeSlash = installAgySlashUi(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] slash UI unavailable:', e);
-			}
+			const disposeAcp = optionalInstall(installAcpCards, 'ACP cards unavailable', ctx);
+			const disposeBtw = optionalInstall(installBtwUi, 'btw UI unavailable', ctx);
+			const disposeSlash = optionalInstall(installAgySlashUi, 'slash UI unavailable', ctx);
+			const disposePtc = optionalInstall(installPtcTraceTail, 'PTC trace tail unavailable', ctx);
 			return () => {
+				disposePtc();
 				disposeSlash();
 				disposeBtw();
 				disposeAcp();

@@ -80,8 +80,9 @@ test('native-contract locale lifecycle registers, publishes switches, falls back
   // + conversation.chat.node(agy-translation) + conversation.chat.assistant-actions
   // + conversation.chat.node(agy-acp-report) + conversation.chat.node(agy-acp-notice)
   // + conversation.input.dock(agy-btw) + conversation.chat.commandview(atw) + 9 a-prefix direct commandviews
+  // + conversation.chat.turnTail(agy-ptc-trace)
   // + 3 sidebar.right.tab.document media previewers (video, audio, image-compat)
-  assert.equal(registeredSlots.length, 24)
+  assert.equal(registeredSlots.length, 25)
   assert.equal(registeredSlots[0]!.options.locale, 'agy-link')
   assert.equal(registeredSlots[1]!.options.id, 'agy-link')
   assert.equal(registeredSlots[2]!.options.key, 'dsh-agy-link')
@@ -101,6 +102,8 @@ test('native-contract locale lifecycle registers, publishes switches, falls back
   assert.equal(registeredSlots[10]!.options.id, 'agy-btw')
   assert.equal(registeredSlots[11]!.options.name, 'conversation.chat.commandview')
   assert.equal(registeredSlots[11]!.options.key, 'atw')
+  assert.equal(registeredSlots[21]!.options.name, 'conversation.chat.turnTail')
+  assert.equal(registeredSlots[21]!.options.id, 'agy-ptc-trace')
   assert.deepEqual(
     registeredSlots.slice(-3).map((s) => [s.options.name, s.options.key]),
     [

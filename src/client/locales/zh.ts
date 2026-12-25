@@ -582,6 +582,17 @@ export const zh = {
   'geminiApp.experimentalTitle': 'Gemini App 桌面端通道',
   'geminiApp.experimentalDesc': '默认关闭。通过本机桌面端 UIA 复用独立的 Gemini App 额度桶；内置 Task Mode Harness 编码效果明显弱于原生 agy CLI，留给有需要的用户手动开启或社区继续完善。',
   'geminiApp.experimentalNotice': '实验性通道：Gemini App 内置 Task Mode Harness 编码效果明显不如原生 agy CLI，且依赖桌面端 UIA（可能受官方界面更新影响）。日常开发推荐以 agy CLI 为主。',
+  'ptc.traceTitle': '工具轨迹',
+  'ptc.summary': '{count} 次（{groups}）',
+  'ptc.failed': '{count} 失败',
+  'ptc.partial': '局部历史',
+  'ptc.statusRunning': '运行中', 'ptc.statusError': '失败',
+  'ptc.statusOk': '成功', 'ptc.statusIncomplete': '未完成',
+  'ptc.expand': '展开工具轨迹',
+  'ptc.collapse': '收起工具轨迹',
+  'ptc.openFile': '打开文件',
+  'ptc.durationMs': '{ms} ms',
+  'ptc.durationSec': '{seconds}s',
 } as const
 
 export type AgyLocaleKey = keyof typeof zh

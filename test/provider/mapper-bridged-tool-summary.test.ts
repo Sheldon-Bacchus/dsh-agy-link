@@ -87,7 +87,7 @@ test('bridged dsh-tools calls summarize once per terminal step inside reasoning 
 })
 
 test('adjacent identical bridged summaries coalesce and statuses normalize to ok/error/cancelled', () => {
-  const m = new EventMapper({ runId: 'run-coalesce', cutOnTool: true, useCodeWrapper: true })
+  const m = new EventMapper({ runId: 'run-coalesce', cutOnTool: true, useCodeWrapper: false })
   const chunks = mapAll(m, [
     {
       kind: 'step', stepKey: 'r1', stepKind: 'tool', state: 'DONE', text: '',
@@ -126,6 +126,51 @@ test('adjacent identical bridged summaries coalesce and statuses normalize to ok
     reasoning[0],
     `[dsh tool] read (ok) (×3)\n[dsh tool] edit (error)\n[dsh tool] pwsh (cancelled)\n[dsh tool] ${expectedSafe} (ok)\n`,
   )
+})
+
+test('useCodeWrapper true keeps bridged dsh-tools calls out of reasoning (PTC trace owns them)', () => {
+  const m = new EventMapper({ runId: 'run-ptc', cutOnTool: true, useCodeWrapper: true })
+  const chunks = mapAll(m, [
+    { kind: 'step', stepKey: 't0', stepKind: 'thinking', text: 'checking repo', fragment: true },
+    {
+      kind: 'step', stepKey: 'r1', stepKind: 'tool', state: 'DONE', text: '',
+      tool: { name: 'mcp_dsh-tools-59474-abcdef12_read', args: { file_path: 'SECRET_ARG' } },
+    },
+    {
+      kind: 'step', stepKey: 'r2', stepKind: 'tool', state: 'DONE', text: '',
+      tool: {
+        name: 'mcp_dsh-tools-59474-abcdef12_read',
+        args: { file_path: 'SECRET_ARG' },
+        output: 'SECRET_OUTPUT',
+      },
+    },
+    {
+      kind: 'step', stepKey: 'e1', stepKind: 'tool', state: 'ERROR', text: '',
+      tool: { name: 'mcp_dsh-tools-59474-abcdef12_edit', args: {}, error: 'boom' },
+    },
+    {
+      kind: 'step', stepKey: 'w1', stepKind: 'tool', state: 'DONE', text: '',
+      tool: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'dsh-tools-59474-abcdef12', ToolName: 'bad name\n' + 'x'.repeat(80), Arguments: { secret: 1 } },
+      },
+    },
+    { kind: 'step', stepKey: 't1', stepKind: 'thinking', text: 'found match', fragment: true },
+    { kind: 'step', stepKey: 'ans', stepKind: 'text', text: 'done', fragment: true },
+    { kind: 'result', ok: true, response: 'done', conversationId: 'c2', usage: {} },
+  ])
+
+  assert.equal(toolCallCount(chunks), 0, 'PTC bridged calls must not cut host steps')
+  assert.equal(lastFinish(chunks).reason.kind, 'stop')
+  const reasoning = reasoningBlocks(chunks)
+  assert.deepEqual(reasoning, ['checking repofound match'])
+  for (const block of reasoning) {
+    assert.ok(!block.includes('[dsh tool]'))
+    assert.ok(!block.includes('SECRET_ARG'))
+    assert.ok(!block.includes('SECRET_OUTPUT'))
+    assert.ok(!block.includes('59474'))
+    assert.ok(!block.includes('41b5ef148d2a'))
+  }
 })
 
 test('native ACP ask_question after a bridged call still synthesizes the host question card', () => {

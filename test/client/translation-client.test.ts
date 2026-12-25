@@ -540,9 +540,10 @@ test('every list-slot registration carries a row id (id is the row identity)', (
   }
 })
 
-test('the turn-tail chip is gone (the action lives in the icon strip only)', () => {
+test('the translation turn-tail chip is gone (the action lives in the icon strip only)', () => {
   const { slots } = mount()
-  assert.equal(slots.some((s) => s.options.name === 'conversation.chat.turnTail'), false)
+  const tailSlots = slots.filter((s) => s.options.name === 'conversation.chat.turnTail')
+  assert.deepEqual(tailSlots.map((s) => s.options.id), ['agy-ptc-trace'])
 })
 
 test('enable/disable toggles use native segGroup segmented buttons', () => {
