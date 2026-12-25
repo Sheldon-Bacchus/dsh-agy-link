@@ -22,17 +22,45 @@ function supersedes(
   return mine > theirs || (mine === theirs && key < otherKey)
 }
 
+/** Binding keys bucketed by conversationId, each bucket in `Object.entries(map)` order. */
+type ConversationIndex = Map<string, string[]>
+
+/**
+ * Collision detection only ever compares bindings that share a conversationId,
+ * so bucket once instead of scanning the whole table per binding (O(B^2) on
+ * `all()`/`persist()`/`get()`). Bucket order follows map insertion order so the
+ * first conflicting owner — and therefore the warning text — stays identical.
+ */
+function buildConversationIndex(
+  map: Readonly<Record<string, SessionBinding>>,
+): ConversationIndex {
+  const index: ConversationIndex = new Map()
+  for (const [key, binding] of Object.entries(map)) {
+    const conversationId = binding?.conversationId
+    if (!conversationId) continue
+    const bucket = index.get(conversationId)
+    if (bucket === undefined) index.set(conversationId, [key])
+    else bucket.push(key)
+  }
+  return index
+}
+
 /** Return another key that already owns `conversationId` under a different DSH base session. */
 function findConflictingOwner(
+  index: ConversationIndex,
   map: Readonly<Record<string, SessionBinding>>,
   key: string,
   conversationId: string | undefined,
 ): string | undefined {
   if (!conversationId) return undefined
+  const bucket = index.get(conversationId)
+  if (bucket === undefined) return undefined
   const base = baseSessionKey(key)
   const current = map[key]
-  for (const [other, binding] of Object.entries(map)) {
-    if (other === key || binding?.conversationId !== conversationId) continue
+  for (const other of bucket) {
+    if (other === key) continue
+    const binding = map[other]
+    if (binding?.conversationId !== conversationId) continue
     if (baseSessionKey(other) === base) continue
     // A pre-existing on-disk loser must not block the key's current winner from
     // updating: when `key` already wins this collision, the loser is ignored.
@@ -44,14 +72,19 @@ function findConflictingOwner(
 
 /** For pre-existing on-disk collisions, keep only the newest writer so two sessions never ping-pong. */
 function isSupersededByCollision(
+  index: ConversationIndex,
   map: Readonly<Record<string, SessionBinding>>,
   key: string,
   binding: SessionBinding,
 ): string | undefined {
   if (!binding.conversationId) return undefined
+  const bucket = index.get(binding.conversationId)
+  if (bucket === undefined) return undefined
   const base = baseSessionKey(key)
-  for (const [other, otherBinding] of Object.entries(map)) {
-    if (other === key || otherBinding?.conversationId !== binding.conversationId) continue
+  for (const other of bucket) {
+    if (other === key) continue
+    const otherBinding = map[other]
+    if (otherBinding?.conversationId !== binding.conversationId) continue
     if (baseSessionKey(other) === base) continue
     if (!supersedes(key, binding, other, otherBinding)) return other
   }
@@ -71,9 +104,22 @@ export class SessionStore {
   /** Keys deleted by THIS process since the last persist. */
   private readonly removed = new Set<string>();
   private lastMtimeMs = 0;
+  /** Built on demand from `data`; every mutation of `data` drops it. */
+  private conversationIndex: ConversationIndex | null = null;
 
   constructor(private readonly file: string) {
     this.load();
+  }
+
+  private invalidateConversationIndex(): void {
+    this.conversationIndex = null;
+  }
+
+  private conversationIndexForData(): ConversationIndex {
+    if (this.conversationIndex === null) {
+      this.conversationIndex = buildConversationIndex(this.data)
+    }
+    return this.conversationIndex
   }
 
   private readParsed(target: string): Record<string, SessionBinding> | null {
@@ -101,12 +147,14 @@ export class SessionStore {
     const primary = this.readParsed(this.file)
     if (primary !== null) {
       this.data = primary
+      this.invalidateConversationIndex()
       this.updateStatMtime()
       return
     }
     const backup = this.readParsed(this.file + '.last-good')
     if (backup !== null) {
       this.data = backup
+      this.invalidateConversationIndex()
     }
     this.updateStatMtime()
   }
@@ -124,9 +172,10 @@ export class SessionStore {
       // host are visible immediately), then overlay this process's unpersisted
       // local edits and drop superseded collision losers.
       const next: Record<string, SessionBinding> = {}
+      const onDiskIndex = buildConversationIndex(onDisk)
       for (const [k, diskVal] of Object.entries(onDisk)) {
         if (this.removed.has(k) || this.dirty.has(k)) continue
-        const owner = isSupersededByCollision(onDisk, k, diskVal)
+        const owner = isSupersededByCollision(onDiskIndex, onDisk, k, diskVal)
         if (owner !== undefined) {
           warnCollision(`ignoring superseded collided binding on reload: ${k} (${diskVal?.conversationId}); newer owner is ${owner}`)
           continue
@@ -138,6 +187,7 @@ export class SessionStore {
         if (b !== undefined) next[k] = b
       }
       this.data = next
+      this.invalidateConversationIndex()
     } catch {
       // best effort
     }
@@ -147,7 +197,7 @@ export class SessionStore {
     this.reloadIfChanged()
     const binding = this.data[key]
     if (binding === undefined) return undefined
-    const owner = isSupersededByCollision(this.data, key, binding)
+    const owner = isSupersededByCollision(this.conversationIndexForData(), this.data, key, binding)
     if (owner !== undefined) {
       warnCollision(`refusing collided binding for ${key} (${binding.conversationId}); newer owner is ${owner}`)
       return undefined
@@ -157,7 +207,7 @@ export class SessionStore {
 
   set(key: string, b: SessionBinding): void {
     this.reloadIfChanged()
-    const conflict = findConflictingOwner(this.data, key, b.conversationId)
+    const conflict = findConflictingOwner(this.conversationIndexForData(), this.data, key, b.conversationId)
     if (conflict !== undefined) {
       warnCollision(`refusing to bind ${key} to ${b.conversationId}: already owned by ${conflict}`)
       return
@@ -165,11 +215,13 @@ export class SessionStore {
     this.data[key] = b;
     this.dirty.add(key);
     this.removed.delete(key);
+    this.invalidateConversationIndex()
     this.persist();
   }
 
   delete(key: string): void {
     delete this.data[key];
+    this.invalidateConversationIndex()
     this.dirty.delete(key);
     this.removed.add(key);
     this.persist();
@@ -179,6 +231,7 @@ export class SessionStore {
     this.reloadIfChanged()
     for (const key of Object.keys(this.data)) this.removed.add(key);
     this.data = {};
+    this.invalidateConversationIndex()
     this.dirty.clear();
     this.persist();
   }
@@ -186,8 +239,9 @@ export class SessionStore {
   all(): Readonly<Record<string, SessionBinding>> {
     this.reloadIfChanged()
     const visible: Record<string, SessionBinding> = {}
+    const index = this.conversationIndexForData()
     for (const [key, binding] of Object.entries(this.data)) {
-      const owner = isSupersededByCollision(this.data, key, binding)
+      const owner = isSupersededByCollision(index, this.data, key, binding)
       if (owner !== undefined) {
         warnCollision(`refusing collided binding for ${key} (${binding.conversationId}); newer owner is ${owner}`)
         continue
@@ -226,7 +280,10 @@ export class SessionStore {
         pruned++
       }
     }
-    if (pruned > 0) this.persist()
+    if (pruned > 0) {
+      this.invalidateConversationIndex()
+      this.persist()
+    }
     return pruned
   }
 
@@ -255,6 +312,7 @@ export class SessionStore {
       }
     }
     if (changed) {
+      this.invalidateConversationIndex()
       this.persist();
     }
   }
@@ -282,17 +340,33 @@ export class SessionStore {
         }
       }
       for (const key of this.removed) delete merged[key];
+      let index = buildConversationIndex(merged)
       for (const key of this.dirty) {
         const b = this.data[key]
         if (b !== undefined) {
-          const conflict = findConflictingOwner(merged, key, b.conversationId)
+          const conflict = findConflictingOwner(index, merged, key, b.conversationId)
           if (conflict !== undefined) {
             warnCollision(`refusing to persist ${key} -> ${b.conversationId}: already owned by ${conflict}`)
             continue
           }
           const existing = merged[key]
           if (!existing || (b.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
+            const hadKey = Object.prototype.hasOwnProperty.call(merged, key)
+            const previousConversationId = existing?.conversationId
             merged[key] = b
+            // Keep the bucket index in step with the merge so later keys in
+            // this batch see the same map a per-key full scan would have seen.
+            if (!hadKey) {
+              if (b.conversationId) {
+                const bucket = index.get(b.conversationId)
+                if (bucket === undefined) index.set(b.conversationId, [key])
+                else bucket.push(key)
+              }
+            } else if (previousConversationId !== b.conversationId) {
+              // A key that moved to another conversation keeps its map position;
+              // rebuild to preserve the exact scan order. Rare path.
+              index = buildConversationIndex(merged)
+            }
           }
         }
       }
@@ -308,6 +382,7 @@ export class SessionStore {
       this.updateStatMtime()
       // Adopt the merge so this process sees keys other hosts contributed.
       this.data = merged;
+      this.invalidateConversationIndex()
       this.dirty.clear();
       this.removed.clear();
     } catch (err) {
