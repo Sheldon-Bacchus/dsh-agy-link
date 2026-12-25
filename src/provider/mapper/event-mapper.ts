@@ -449,10 +449,10 @@ export class EventMapper {
         }
         // A mirror cut closes the host step while the same ACP prompt can still issue
         // bridged `dsh-tools-*` calls (causing `no-step-binding`). Keep the step open
-        // and record a compact terminal-only summary line in reasoning instead.
+        // and record a compact terminal-only summary line in reasoning instead (non-PTC only; PTC uses the turnTail trace).
         const unwrapped = unwrapMcpTool(ev.tool.name, this.opts.resolvedFullArgs?.get(absIndex) ?? ev.tool.args)
         if (unwrapped.server && /^dsh-tools-\d+-[a-f0-9]+$/.test(unwrapped.server)) {
-          if (!isTerminal) return
+          if (!isTerminal || this.opts.useCodeWrapper === true) return
           if (this.announcedTools.has(ev.stepKey)) return
           this.announcedTools.add(ev.stepKey)
           if (this.opts.supportsAskUser && trailingAskQuestions(ev) !== null) return
