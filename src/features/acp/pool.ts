@@ -37,7 +37,7 @@ export class AcpSessionPool {
   private readonly terminating = new Set<AcpProcess>()
   private readonly maxProcesses: number
   private readonly maxScopedProcesses: number
-  private readonly idleTtlMs: number
+  private readonly idleTtlMs: number | undefined
   private sweepTimer: NodeJS.Timeout | null = null
   /** Stray `agy acp` reaper bookkeeping; null when the sweep is disabled. */
   private readonly straySweeper: StraySweeper | null
@@ -50,7 +50,7 @@ export class AcpSessionPool {
   constructor(private readonly opts: AcpPoolOptions) {
     this.maxProcesses = opts.maxProcesses ?? 4
     this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(4, this.maxProcesses)
-    this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
+    this.idleTtlMs = opts.idleTtlMs
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
       : opts.strays
