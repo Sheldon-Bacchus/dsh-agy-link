@@ -131,3 +131,47 @@ test('four bridged sessions keep their own live ACP peer across a pool capacity 
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('omitted idleTtlMs honors agyIdleKillMs below the default 15-minute TTL', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1 })
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pool-idle-cfg-'))
+  const makeFakeProc = () => {
+    const proc = new EventEmitter()
+    let closed = false
+    Object.assign(proc, {
+      pid: 12345,
+      isAlive: () => !closed,
+      isBusy: false,
+      hasOpenSession: () => false,
+      lastUsedAt: 1,
+      close: () => { closed = true; proc.emit('exit', 0, null) },
+    })
+    return proc as never
+  }
+  const pool = new AcpSessionPool({
+    bin: () => 'agy',
+    cfg: () => ({ ...defaultConfig(), agyIdleKillMs: 60_000 }),
+    strays: null,
+    createProcess: makeFakeProc,
+  })
+  const explicitPool = new AcpSessionPool({
+    bin: () => 'agy',
+    cfg: () => ({ ...defaultConfig(), agyIdleKillMs: 60_000 }),
+    idleTtlMs: 30_000,
+    strays: null,
+    createProcess: makeFakeProc,
+  })
+  try {
+    pool.acquireProcess({ bin: 'agy', cwd: dir, mode: 'auto', sandbox: false, agent: '' })
+    explicitPool.acquireProcess({ bin: 'agy', cwd: dir, mode: 'auto', sandbox: false, agent: '' })
+    t.mock.timers.tick(30_001)
+    assert.equal(explicitPool.evictIdle(), 1, 'explicit idleTtlMs wins over agyIdleKillMs')
+    assert.equal(pool.evictIdle(), 0, 'configured agyIdleKillMs=60s keeps process alive at 30s')
+    t.mock.timers.tick(30_000)
+    assert.equal(pool.evictIdle(), 1, 'omitted idleTtlMs must honor agyIdleKillMs=60s instead of defaulting to 15m')
+  } finally {
+    pool.dispose()
+    explicitPool.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
