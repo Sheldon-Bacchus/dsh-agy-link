@@ -21,7 +21,15 @@ import { type CompactionNotice, renderCompactionMarker } from '../../common/comp
 import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../../host/dsh-goal.ts'
 import { askSynthesisChunks, trailingAskQuestions, type AskStepLike } from '../../host/dsh-ask.ts'
 import { composeThinkingText } from './thoughts.ts'
-import { splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
+import {
+  sanitizeStreamedUrls,
+  splitPendingEmbedFragment,
+  splitPendingMarkdownLink,
+  splitPendingWarn,
+  StreamUrlCircuitBreaker,
+  stripQuotaBannerLines,
+  suffixDelta,
+} from './text.ts'
 import { formatAssistantText } from './text-format.ts'
 import { buildToolCallBlock } from './tool-block.ts'
 import { usageFromRaw } from './usage.ts'
@@ -125,6 +133,9 @@ export class EventMapper {
   private pendingLinkFrag = ''
   private pendingWarnFrag = ''
   private pendingLeadingWs = ''
+  /** Per-step streaming URL circuit breakers (fragment path only; snapshots are stateless). */
+  private readonly urlBreakers = new Map<string, StreamUrlCircuitBreaker>()
+  private activeUrlBreakerKey: string | null = null
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
   /** Coalesce adjacent identical bridged `dsh-tools-*` summaries inside one reasoning block. */
@@ -164,7 +175,9 @@ export class EventMapper {
 
   private *flushPendingEmbed(): Generator<StreamChunk> {
     yield* this.flushPendingWarn(true)
-    for (const tail of [this.pendingLinkFrag, this.pendingEmbedFrag]) {
+    const breakerTail = this.flushUrlBreakerTail()
+    this.urlBreakers.clear()
+    for (const tail of [this.pendingLinkFrag + breakerTail, this.pendingEmbedFrag]) {
       if (tail === '') continue
       const text = this.pendingLeadingWs + tail
       this.pendingLeadingWs = ''
@@ -176,6 +189,43 @@ export class EventMapper {
     this.pendingLinkFrag = ''
     this.pendingEmbedFrag = ''
     this.pendingLeadingWs = ''
+  }
+
+  private feedUrlBreaker(stepKey: string, text: string): string {
+    if (text === '') return ''
+    const prevKey = this.activeUrlBreakerKey
+    const prefix = prevKey !== null && prevKey !== stepKey ? this.flushUrlBreakerSchemeTail(prevKey) : ''
+    let breaker = this.urlBreakers.get(stepKey)
+    if (!breaker) {
+      if (this.urlBreakers.size >= 32) {
+        const oldest = this.urlBreakers.keys().next().value
+        if (oldest !== undefined) this.urlBreakers.delete(oldest)
+      }
+      breaker = new StreamUrlCircuitBreaker()
+      this.urlBreakers.set(stepKey, breaker)
+    }
+    this.activeUrlBreakerKey = stepKey
+    return prefix + breaker.feed(text)
+  }
+
+  private flushUrlBreakerSchemeTail(key: string): string {
+    const breaker = this.urlBreakers.get(key)
+    if (!breaker) return ''
+    return breaker.flushPendingScheme()
+  }
+
+  private flushUrlBreakerTail(): string {
+    const key = this.activeUrlBreakerKey
+    if (key === null) return ''
+    this.activeUrlBreakerKey = null
+    const breaker = this.urlBreakers.get(key)
+    this.urlBreakers.delete(key)
+    return breaker ? breaker.flush() : ''
+  }
+
+  private dropUrlBreaker(stepKey: string): void {
+    if (this.activeUrlBreakerKey === stepKey) this.activeUrlBreakerKey = null
+    this.urlBreakers.delete(stepKey)
   }
 
   private *flushBridgedRepeat(): Generator<StreamChunk> {
@@ -339,7 +389,8 @@ export class EventMapper {
           if (stripped !== '' || this.pendingEmbedFrag !== '') {
             const embedSplit = splitPendingEmbedFragment(this.pendingEmbedFrag + stripped)
             this.pendingEmbedFrag = embedSplit.pending
-            const linkSplit = splitPendingMarkdownLink(this.pendingLinkFrag + embedSplit.ready)
+            const safeReady = this.feedUrlBreaker(ev.stepKey, embedSplit.ready)
+            const linkSplit = splitPendingMarkdownLink(this.pendingLinkFrag + safeReady)
             this.pendingLinkFrag = linkSplit.pending
             if (linkSplit.ready !== '') {
               if (atSpanTextStart && linkSplit.ready.trim() === '') {
@@ -358,7 +409,20 @@ export class EventMapper {
           }
         } else {
           // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
-          const cleaned = stripQuotaBannerLines(ev.text)
+          // If a different step left buffered fragment bytes (e.g. a trailing `h`),
+          // flush them before emitting the new step's snapshot. If the same step
+          // transitions from fragments to a full snapshot, discard its held tail so
+          // the snapshot's suffixDelta stays exact without duplicating notices.
+          if (this.activeUrlBreakerKey !== null && this.activeUrlBreakerKey !== ev.stepKey) {
+            yield* this.flushPendingEmbed()
+          } else {
+            this.pendingWarnFrag = ''
+            this.pendingEmbedFrag = ''
+            this.pendingLinkFrag = ''
+            this.pendingLeadingWs = ''
+            this.dropUrlBreaker(ev.stepKey)
+          }
+          const cleaned = stripQuotaBannerLines(sanitizeStreamedUrls(ev.text))
           if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
             this.sawTextStep = true
             yield* this.ensureBlock('text')
@@ -528,7 +592,7 @@ export class EventMapper {
       // tool timed out mid-run or network closed after generation). Keep the answer,
       // surface the error as a reasoning annotation, and finish normally.
       if (ev.response === '') return
-      const respText = formatAssistantText(ev.response, this.opts.mediaBaseUrl)
+      const respText = formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl)
       if (!this.sawTextStep) {
         yield* this.ensureBlock('text')
         const d = this.appendDelta(respText)
@@ -542,7 +606,7 @@ export class EventMapper {
       }
     } else if (!this.sawTextStep && ev.response !== '') {
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(formatAssistantText(ev.response, this.opts.mediaBaseUrl))
+      const d = this.appendDelta(formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl))
       if (d) yield d
     }
     yield* this.flushBridgedRepeat()
