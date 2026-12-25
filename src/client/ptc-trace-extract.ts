@@ -117,13 +117,13 @@ function safePath(raw: unknown): ParsedPath | undefined {
 	// Reject raw control characters, credentials, URL/query shapes and commands
 	// BEFORE slicing or taking tail segments so no unsafe fragment is ever
 	// mistaken for a safe basename.
-	if (/[\u0000-\u001f\u007f]/.test(raw)) return undefined
+	if (/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return undefined
 	const value = raw.trim()
 	if (value === '') return undefined
 	if (redactSecrets(value) !== value) return undefined
 	if (value.includes('://')) return undefined
 	if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !/^[A-Za-z]:[\\/]/.test(value)) return undefined
-	if (/[?#]/.test(value)) return undefined
+	if (/[?#=]/.test(value)) return undefined
 	if (CREDENTIAL_RE.test(value) || AUTH_WORD_RE.test(value) || COMMAND_LIKE_RE.test(value)) return undefined
 
 	const normalized = value.replace(/\\/g, '/')
@@ -134,6 +134,7 @@ function safePath(raw: unknown): ParsedPath | undefined {
 	if (rest.includes(':')) return undefined
 	const parts = normalized.split('/').filter((part) => part !== '' && part !== '.')
 	if (parts.length === 0) return undefined
+	if (parts.some((part) => /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i.test(part.trimEnd()))) return undefined
 	const basename = parts[parts.length - 1] as string
 	if (basename === '' || basename === '.' || basename === '..' || basename.includes(':')) return undefined
 	return {
@@ -282,8 +283,9 @@ export function extractTurnPtcCalls(
 		const subCallId = own(data, 'subCallId')
 		if (typeof subCallId !== 'string' || subCallId === '') continue
 
-		const name = sanitizeToolName(own(data, 'name'))
-		const derived = deriveTarget(name, own(data, 'arguments'))
+		const rawName = own(data, 'name')
+		const name = sanitizeToolName(rawName)
+		const derived = deriveTarget(typeof rawName === 'string' ? rawName : '', own(data, 'arguments'))
 		const time = finiteNumber(ev.time)
 		let acc = merged.get(subCallId)
 

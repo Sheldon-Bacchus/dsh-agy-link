@@ -282,6 +282,11 @@ test('per-tool whitelist rejects URLs, credentials, commands and unsafe path sha
 	}
 	assert.ok(!calls[1]?.target?.includes('C:/'))
 	assert.ok(!calls[5]?.target?.includes('/Users'))
+	const blocked = [
+		['read', 'API_KEY=hunter2'], ['read', 'access_token=hunter2'], ['read', 'client_secret=hunter2'], ['read', 'DB_PASSWORD=hunter2'],
+		['read', 'C:/repo/NUL'], ['read', 'C:/repo/CON.txt'], ['read', 'C:/repo/a\u202etxt.ts'], ['re ad', 'C:/repo/ok.ts'],
+	].map(([name, file_path], idx) => start(idx + 1, idx + 1, { subCallId: `b:${idx}`, name, arguments: { file_path } }))
+	assert.ok(extractTurnPtcCalls(blocked, 1, 8).every((c) => c.target === undefined && c.openPath === undefined))
 })
 
 test('ended turns mark unpaired starts incomplete and window relevance ignores stray events', () => {
