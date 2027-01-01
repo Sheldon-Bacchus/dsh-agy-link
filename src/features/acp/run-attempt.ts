@@ -15,7 +15,7 @@ import { beginOrchestrationTurn } from '../orchestration/instrument.ts'
 import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
-import type { AcpStdioMcpServer } from './session-ops.ts'
+import type { AcpMcpServer } from './session-ops.ts'
 import { bindAttemptRoute, configureRouteEnv, openOwnedSession } from './session-routes.ts'
 import { rebuildAcpSession } from './rebuild.ts'
 import {
@@ -53,7 +53,7 @@ async function openAcpSessionWithRetry(opts: {
   multiplex: boolean
   settingsTag: string | undefined
   usesSharedSlot: boolean
-  mcpServers?: readonly AcpStdioMcpServer[]
+  mcpServers?: readonly AcpMcpServer[]
   onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void
   onSessionOpening?: (env: NodeJS.ProcessEnv) => (() => void) | undefined
 }): Promise<OpenSessionResult> {
@@ -165,7 +165,7 @@ export async function runAcpAttempt(
   deps: AttemptDeps,
   input: AttemptInput,
   slot: AttemptSlot,
-  mcpServers?: readonly AcpStdioMcpServer[],
+  mcpServers?: readonly AcpMcpServer[],
   onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void,
   onSessionOpening?: (env: NodeJS.ProcessEnv) => (() => void) | undefined,
 ): Promise<RunRecording | null> {

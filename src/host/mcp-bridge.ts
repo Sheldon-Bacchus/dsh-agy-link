@@ -26,6 +26,8 @@ import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune
 import { resolveLightweightNodeRuntime } from '../runtime/agy/node-bin.ts'
 import { buildUnboundToolsDiagnostic, type ToolsRegistryLike } from './mcp-tools-diagnostic.ts'
 import { isAnthropicClient, writeAnthropicBlocked } from './mcp-anthropic-guard.ts'
+import { handleStreamableHttpMcpRoute } from './mcp-http-transport.ts'
+import type { AcpHttpMcpServer } from '../features/acp/session-ops.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 import {
   ASK_USER_QUESTION_TOOL_NAME,
@@ -367,6 +369,18 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
         return handleBridgeCallRoute(req, res, opts, { resolveBoundStep, setRequestedName: (n) => { requestedName = n }, grant, waitForStep, rawRoute, toolChanges })
       }
+      if (url === '/mcp') {
+        const addr = server.address()
+        const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+        return handleStreamableHttpMcpRoute(req, res, {
+          maxBodyBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES,
+          rawRoute,
+          toolChanges,
+          sendJson,
+          listTools: (targetRes) => respondWithTools(req, targetRes, opts, { resolveBoundStep, ...(grant && { waitForStep }), rawRoute, toolChanges, publishReport: report => { lastToolReport = report } }, port, toolLog),
+          callTool: (fakeReq, targetRes) => handleBridgeCallRoute(fakeReq, targetRes, opts, { resolveBoundStep, setRequestedName: (n) => { requestedName = n }, grant, waitForStep, rawRoute, toolChanges }),
+        })
+      }
       sendJson(res, 404, { error: 'not found' })
     })().catch(() => {
       try { sendJson(res, 500, { error: 'internal' }) } catch { return }
@@ -420,15 +434,17 @@ export function mcpServerEntry(
   }
 }
 
-/** ACP uses a list of environment variables instead of the registry's env object. */
-export function acpMcpServer(bridge: McpBridge, route: string, serverKey = mcpServerKey(bridge.port)) {
-  const rt = resolveLightweightNodeRuntime()
-  const { command, args, env } = mcpServerEntry(bridge, rt.nodeBin, rt.isElectron)
+/** ACP 1.6.4+ advertises `mcpCapabilities: { http: true }` (no stdio), so expose the Streamable HTTP endpoint. */
+export function acpMcpServer(bridge: McpBridge, route: string, serverKey = mcpServerKey(bridge.port)): AcpHttpMcpServer {
   return {
+    type: 'http',
     name: serverKey,
-    command,
-    args,
-    env: Object.entries({ ...env, DSH_MCP_ROUTE: route, DSH_MCP_SERVER_KEY: serverKey }).map(([name, value]) => ({ name, value })),
+    url: bridge.url + '/mcp',
+    headers: [
+      { name: 'Authorization', value: 'Bearer ' + bridge.token },
+      { name: 'X-DSH-Route', value: route },
+      { name: 'X-DSH-Server-Key', value: serverKey },
+    ],
   }
 }
 

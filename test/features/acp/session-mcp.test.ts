@@ -67,9 +67,10 @@ test('ACP registrations and approvals use a stable key scoped to the DSH session
   const b = acpMcpServer(bridge, 'route-b', keyB)
   assert.deepEqual([a.name, b.name], [keyA, keyB])
   for (const [declaration, route] of [[a, 'route-a'], [b, 'route-b']] as const) {
-    const env = Object.fromEntries(declaration.env.map(({ name, value }) => [name, value]))
-    assert.equal(env.DSH_MCP_SERVER_KEY, declaration.name)
-    assert.equal(env.DSH_MCP_ROUTE, route)
+    assert.equal(declaration.type, 'http')
+    const headers = Object.fromEntries(declaration.headers.map(({ name, value }) => [name, value]))
+    assert.equal(headers['X-DSH-Server-Key'], declaration.name)
+    assert.equal(headers['X-DSH-Route'], route)
   }
 
   const cfg = { ...defaultConfig(), mcpBridge: true, mcpConfigScope: 'acp', mcpBridgeScope: 'host-only',

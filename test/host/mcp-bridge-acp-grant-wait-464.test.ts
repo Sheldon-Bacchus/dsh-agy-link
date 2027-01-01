@@ -43,9 +43,10 @@ test('issue #464: grant-pinned ACP bridge bridges multi-second same-turn replay 
   const receipt = sealAcpTurn(bridge, token, lease.owner())
   const owner = acpTurnOwner(bridge, token, receipt)!
   const server = acpSessionServer(bridge, agent.session.id, owner)!
-  const env = Object.fromEntries(server.env.map(e => [e.name, e.value]))
-  assert.equal(env.DSH_MCP_STEP_WAIT_MS, '0')
-  const route = env.DSH_MCP_ROUTE!
+  const headers = Object.fromEntries(server.headers.map(e => [e.name, e.value]))
+  assert.equal(server.type, 'http')
+  assert.equal(headers['X-DSH-Session'], agent.session.id)
+  const route = headers['X-DSH-Route']!
   const unbind = bindAcpTurn(bridge, owner, token, () => true)(route, token)
 
   const rebindSameTurn = () => {

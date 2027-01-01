@@ -107,7 +107,10 @@ export function useSessionView(sessionId: string): SessionView | null {
 			}
 		}
 		void tick()
-		const timer = setInterval(() => { void tick() }, SESSION_VIEW_POLL_MS)
+		const timer = setInterval(() => {
+			if (typeof document !== 'undefined' && document.hidden) return
+			void tick()
+		}, SESSION_VIEW_POLL_MS)
 		return () => {
 			cancelled = true
 			clearInterval(timer)

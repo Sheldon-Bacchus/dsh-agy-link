@@ -1,6 +1,6 @@
 import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
-import type { AcpStdioMcpServer } from './session-ops.ts'
+import type { AcpMcpServer } from './session-ops.ts'
 import type { PermissionMode } from '../../common/types.ts'
 
 // WeakMap key = child generation, claim object = unique opening/attempt id.
@@ -67,12 +67,14 @@ export function configureRouteEnv(env: NodeJS.ProcessEnv, multiplex: boolean, st
 /** Pin from acquisition through settlement, including session/new and
  * session/load where isBusy is still false. Authorization can end earlier. */
 export function bindAttemptRoute(
-  proc: AcpProcess, multiplex: boolean, servers: readonly AcpStdioMcpServer[] | undefined,
+  proc: AcpProcess, multiplex: boolean, servers: readonly AcpMcpServer[] | undefined,
   step: string | undefined, bind: ((route: string, step: string) => () => void) | undefined,
   signal?: AbortSignal,
 ) {
+  const first = servers?.[0]
   const route = multiplex
-    ? servers?.[0]?.env.find(e => e.name === 'DSH_MCP_ROUTE')?.value
+    ? (('headers' in (first ?? {}) ? (first as { headers?: Array<{ name: string; value: string }> })?.headers?.find(e => e.name === 'X-DSH-Route')?.value : undefined)
+      ?? ('env' in (first ?? {}) ? (first as { env?: Array<{ name: string; value: string }> })?.env?.find(e => e.name === 'DSH_MCP_ROUTE')?.value : undefined))
     : proc.processRoute
   const state = multiplex ? track(proc) : undefined
   if (state && route) state.seen.add(route)
@@ -114,7 +116,7 @@ export async function openOwnedSession(opts: {
   resumeId: string | undefined
   sessionCwd: string
   mergedSessionDirs: readonly string[]
-  mcpServers: readonly AcpStdioMcpServer[] | undefined
+  mcpServers: readonly AcpMcpServer[] | undefined
   model: string
   effort: string | undefined
   permissionMode: PermissionMode

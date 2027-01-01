@@ -171,6 +171,7 @@ function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
 function startPollFallback(sessionId: string, rec: SessionBtwRecord): void {
   if (rec.pollTimer !== null || rec.listeners.size === 0) return
   rec.pollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
     void refreshBtwState(sessionId)
   }, 600)
   ;(rec.pollTimer as unknown as { unref?: () => void }).unref?.()

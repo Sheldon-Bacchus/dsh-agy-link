@@ -16,9 +16,15 @@ export interface PtcStepLike {
   schemas: PtcStepSchemas
 }
 
+export interface PtcBaseRootLike {
+  bindings?(agent: unknown, toolStep?: object): ReadonlyArray<PtcStepSchemas[number]> | undefined
+  declaredBy?(toolStep: object): boolean
+}
+
 export interface PtcToolsServiceView {
   schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
   getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+  selectBaseRoot?(agent: unknown): PtcBaseRootLike | undefined
 }
 
 /** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
@@ -34,6 +40,35 @@ export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | und
   return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
+function ptcBindings(step: PtcStepLike, svc: PtcToolsServiceView | undefined): { pinned: string[]; schemas: PtcStepSchemas } | undefined {
+  if (!step.toolStep || !isPtcCollapsedSchemas(step.schemas) || typeof svc?.selectBaseRoot !== 'function') return undefined
+  try {
+    const root = svc.selectBaseRoot(step.agent)
+    if (!root || typeof root.bindings !== 'function' || root.declaredBy?.(step.toolStep) !== true) return undefined
+    const stepBindings = root.bindings(step.agent, step.toolStep)
+    const liveBindings = root.bindings(step.agent)
+    if (!Array.isArray(stepBindings) || !Array.isArray(liveBindings)) return undefined
+    const filtered = stepBindings.filter(entry => typeof entry?.name === 'string' && entry.name !== 'run_code')
+    const liveMap = new Map(liveBindings.map(entry => [entry?.name, entry]))
+    return {
+      pinned: filtered.map(entry => entry.name),
+      schemas: filtered
+        .filter(entry => liveMap.get(entry.name) === entry)
+        .map(({ name, description, parameters, _meta }) => ({ name, description, parameters, ...(_meta ? { _meta } : {}) })),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function ptcSchemas(step: PtcStepLike, svc: PtcToolsServiceView | undefined): PtcStepSchemas | undefined {
+  return ptcBindings(step, svc)?.schemas
+}
+
+function hasPtcRoot(step: PtcStepLike, svc: PtcToolsServiceView | undefined): boolean {
+  return Boolean(step.toolStep && isPtcCollapsedSchemas(step.schemas) && typeof svc?.selectBaseRoot === 'function')
+}
+
 function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
   const pinned = step.toolSet.view(step.agent)
   const live = new Map(getAll(step.agent).map(entry => [entry.name, entry]))
@@ -45,6 +80,9 @@ function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServ
 
 /** A replacement needs a new step. An intentionally filtered catalog does not. */
 export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  const ptc = ptcBindings(step, svc)
+  if (ptc) return target === undefined ? !ptc.schemas.length : ptc.pinned.includes(target) && !ptc.schemas.some(t => t.name === target)
+  if (hasPtcRoot(step, svc)) return true
   if (!svc.getAll || !step.schemas.length) return false
   const live = liveRegistryEntries(step, svc.getAll.bind(svc))
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
@@ -56,6 +94,9 @@ export function resolveStepSchemas(
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
+  const ptc = ptcSchemas(step, svc)
+  if (ptc) return ptc
+  if (hasPtcRoot(step, svc)) return []
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }

@@ -14,7 +14,7 @@ import { buildDigest, utf8Bytes, wrapLiveRequest } from '../../provider/prompt-t
 import type { AcpProcess } from './client.ts'
 import { mergeAddDirs } from './turn-format.ts'
 import { AcpSessionHandoffError } from './session-handoff.ts'
-import type { AcpStdioMcpServer } from './session-ops.ts'
+import type { AcpMcpServer } from './session-ops.ts'
 
 /**
  * Rebuild the ACP session from the conversation history.
@@ -31,7 +31,7 @@ export async function rebuildAcpSession(opts: {
   onOpening?: (sid: string, rebuilding: boolean) => void
   workspaceRoot: string
   openedCwd?: string
-  mcpServers?: readonly AcpStdioMcpServer[]
+  mcpServers?: readonly AcpMcpServer[]
 }): Promise<{ sid: string; prompt: string }> {
   const { deps, input, proc, previousSid, workspaceRoot } = opts
   deps.log?.(`acp session ${previousSid} could not be restored — rebuilding with a full history digest`)

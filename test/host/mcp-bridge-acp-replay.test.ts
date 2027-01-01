@@ -57,8 +57,8 @@ async function setup(t: TestContext, disposeBeforeBinding = false) {
   assert.equal(acpTurnOwner(bridge, 'foreign-route', receipt), undefined)
   assert.equal(acpTurnOwner({ ...bridge }, token, receipt), undefined)
   const server = acpSessionServer(bridge, agent.session.id, owner)!
-  const env = Object.fromEntries(server.env.map(e => [e.name, e.value]))
-  const route = env.DSH_MCP_ROUTE!
+  const headers = Object.fromEntries(server.headers.map(e => [e.name, e.value]))
+  const route = headers['X-DSH-Route']!
   if (disposeBeforeBinding) assert.equal(steps.resolve(token), undefined)
   const unbind = bindAcpTurn(bridge, owner, token, () => true)(route, token)
   t.after(async () => { unbind(); finish(); lease.close(); turn.abort(); await bridge.close() })

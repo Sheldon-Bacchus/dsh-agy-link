@@ -31,18 +31,27 @@ export interface AcpStdioMcpServer {
   env: Array<{ name: string; value: string }>
 }
 
+export interface AcpHttpMcpServer {
+  type: 'http'
+  name: string
+  url: string
+  headers: Array<{ name: string; value: string }>
+}
+
+export type AcpMcpServer = AcpStdioMcpServer | AcpHttpMcpServer
+
 /**
  * Stable fingerprint of the MCP server config a session was opened with
  * (issue #378). Normalization makes equivalent configs compare equal: object
- * key order, server list order and env entry order are all insignificant
- * (duplicate env names resolve last-wins, as a spawned process would see
- * them), while `args` order stays significant. `DSH_MCP_ROUTE` is excluded:
- * it is a hot-swappable alias for the live bridge step (see
- * `bindProcessRoute`), so a route rebind must not restart the session — the
- * catalog behind it already refreshes via tools-changed. Only the hash is
- * ever stored or logged; config plaintext (tokens included) never is.
+ * key order, server list order and env/header entry order are all insignificant
+ * (duplicate names resolve last-wins), while `args` order stays significant.
+ * `DSH_MCP_ROUTE` / `X-DSH-Route` is excluded: it is a hot-swappable alias for
+ * the live bridge step (see `bindProcessRoute`), so a route rebind must not
+ * restart the session — the catalog behind it already refreshes via
+ * tools-changed. Only the hash is ever stored or logged; config plaintext
+ * (tokens included) never is.
  */
-export function mcpConfigFingerprint(servers: readonly AcpStdioMcpServer[] | undefined): string {
+export function mcpConfigFingerprint(servers: readonly AcpMcpServer[] | undefined): string {
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical)
     if (value !== null && typeof value === 'object') {
@@ -55,11 +64,21 @@ export function mcpConfigFingerprint(servers: readonly AcpStdioMcpServer[] | und
     return value
   }
   const normalized = (servers ?? []).map((server) => {
+    const envEntries = 'env' in server && Array.isArray(server.env) ? server.env : undefined
+    const headerEntries = 'headers' in server && Array.isArray(server.headers) ? server.headers : undefined
     const env = new Map<string, string>()
-    for (const entry of server.env ?? []) {
+    for (const entry of envEntries ?? []) {
       if (entry.name !== 'DSH_MCP_ROUTE') env.set(entry.name, entry.value)
     }
-    return canonical({ ...server, env: [...env.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) })
+    const headers = new Map<string, string>()
+    for (const entry of headerEntries ?? []) {
+      if (entry.name.toLowerCase() !== 'x-dsh-route') headers.set(entry.name, entry.value)
+    }
+    return canonical({
+      ...server,
+      ...(envEntries ? { env: [...env.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) } : {}),
+      ...(headerEntries ? { headers: [...headers.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) } : {}),
+    })
   })
   normalized.sort((a, b) => {
     const [x, y] = [JSON.stringify(a), JSON.stringify(b)]
@@ -70,7 +89,7 @@ export function mcpConfigFingerprint(servers: readonly AcpStdioMcpServer[] | und
 
 /** The server fingerprint intentionally ignores hot route aliases (#378).
  * Directory grants are frozen at open just like the server catalog. */
-export function sessionFingerprint(opts: { cwd: string; addDirs?: readonly string[]; mcpServers?: readonly AcpStdioMcpServer[] }): string {
+export function sessionFingerprint(opts: { cwd: string; addDirs?: readonly string[]; mcpServers?: readonly AcpMcpServer[] }): string {
   return createHash('sha256').update(JSON.stringify([
     mcpConfigFingerprint(opts.mcpServers), opts.cwd, [...new Set(opts.addDirs)].filter(dir => dir !== opts.cwd).sort(),
   ])).digest('hex')
@@ -78,7 +97,7 @@ export function sessionFingerprint(opts: { cwd: string; addDirs?: readonly strin
 
 export interface OpenOptions {
   cwd: string; resumeId?: string; addDirs?: readonly string[]; model?: string; effort?: string
-  mode?: PermissionMode; systemPromptAppend?: string; signal?: AbortSignal; mcpServers?: readonly AcpStdioMcpServer[]
+  mode?: PermissionMode; systemPromptAppend?: string; signal?: AbortSignal; mcpServers?: readonly AcpMcpServer[]
   onOpening?: (sid: string, rebuilding: boolean) => void
 }
 
@@ -133,7 +152,7 @@ export async function restoreAcpSession(
   cwd: string,
   addDirs?: readonly string[],
   signal?: AbortSignal,
-  mcpServers: readonly AcpStdioMcpServer[] = [],
+  mcpServers: readonly AcpMcpServer[] = [],
 ): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
   if (signal?.aborted) throw new Error('ACP session restore aborted')
   const baseParams: Record<string, unknown> = {
@@ -274,7 +293,7 @@ export async function forkAcpSession(
     cwd: string
     addDirs?: readonly string[]
     signal?: AbortSignal
-    mcpServers?: readonly AcpStdioMcpServer[]
+    mcpServers?: readonly AcpMcpServer[]
   },
 ): Promise<{ sessionId: string } | null> {
   if (opts.signal?.aborted) throw new Error('ACP session fork aborted')

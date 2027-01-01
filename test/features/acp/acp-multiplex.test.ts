@@ -50,7 +50,7 @@ async function harness(t: TestContext) {
       const lease = steps.enter(agent, { sessionId: id, tools: [schema], signal }, undefined, bridge.noteToolsChanged)!
       const step = lease.bind(key)
       const server = acpSessionServer(bridge, id, steps.resolve(step))!
-      const route = server.env.find(e => e.name === 'DSH_MCP_ROUTE')!.value
+      const route = server.headers.find(e => e.name === 'X-DSH-Route')!.value
       const request = (path: string, tool?: string) => fetch(bridge.url + path, {
         method: tool ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route },
         ...(tool ? { body: JSON.stringify({ dshName: tool, arguments: {} }) } : {}),
@@ -95,7 +95,8 @@ test('stable route grants only target one listener and revoke independently on c
     assert.deepEqual(tools.map(tool => tool.dshName), [row.id])
     assert.equal(epoch > snapshots[i]!.epoch, i === 7)
     assert.equal(row.server.name, mcpServerKey(bridge.port, row.id))
-    assert.equal(row.server.env.find(e => e.name === 'DSH_MCP_STEP_WAIT_MS')?.value, '0')
+    assert.equal(row.server.type, 'http')
+    assert.equal(row.server.headers.find(e => e.name === 'X-DSH-Session')?.value, row.id)
   }))
   const first = rows[0]!
   assert.equal(acpSessionServer(bridge, 'wrong-session', steps.resolve(first.step)), undefined)

@@ -32,7 +32,7 @@ import {
   type AcpSessionConfigState,
   type AcpSessionOpenStatus,
   type AcpSessionOpsHost,
-  type AcpStdioMcpServer,
+  type AcpMcpServer,
 } from './session-ops.ts'
 export { AcpRpcError } from './session-ops.ts'
 export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
@@ -504,7 +504,7 @@ export class AcpProcess extends EventEmitter {
     cwd: string
     addDirs?: readonly string[]
     signal?: AbortSignal
-    mcpServers?: readonly AcpStdioMcpServer[]
+    mcpServers?: readonly AcpMcpServer[]
   }): Promise<{ sessionId: string; planTier?: AccountPlanTier } | null> {
     await this.ensureInitialized(opts.signal)
     if (!this.supportsSessionFork) return null

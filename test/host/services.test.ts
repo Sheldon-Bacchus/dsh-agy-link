@@ -9,7 +9,7 @@ import { defaultConfig } from '../../src/common/types.ts'
 import { sandboxEnv } from '../helpers/sandbox-env.ts'
 import type { GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import { AcpProcess } from '../../src/features/acp/client.ts'
-import type { AcpStdioMcpServer } from '../../src/features/acp/session-ops.ts'
+import type { AcpHttpMcpServer } from '../../src/features/acp/session-ops.ts'
 import { startMcpBridge, teardownBridgeState } from '../../src/host/mcp-bridge.ts'
 import { agyMcpConfigPath, mcpServerKey } from '../../src/host/mcp-registry.ts'
 import { createHostServices } from '../../src/host/services.ts'
@@ -533,7 +533,7 @@ test('ACP service wires the same session key through the lease and prompt, descr
   const cacheFile = join(accountHome, 'config', 'mcp_config.json')
   const cacheRoot = join(accountHome, 'antigravity-cli', 'mcp')
   let proc!: AcpProcess
-  let declared: AcpStdioMcpServer[] = []
+  let declared: AcpHttpMcpServer[] = []
   let prompt = ''
   let envCacheFile = ''
   let approval: Parameters<AcpProcess['setPermissionHandler']>[1] | undefined
@@ -548,7 +548,7 @@ test('ACP service wires the same session key through the lease and prompt, descr
     proc.isAlive = () => true
     proc.cancelSession = () => {}
     proc.request = async (method, params) => {
-      if (method === 'session/new') declared = params.mcpServers as AcpStdioMcpServer[]
+      if (method === 'session/new') declared = params.mcpServers as AcpHttpMcpServer[]
       if (method === 'session/close' && failClose) throw new Error('transport unavailable')
       return { sessionId: nativeSid }
     }
@@ -558,7 +558,7 @@ test('ACP service wires the same session key through the lease and prompt, descr
     }
     proc.prompt = async ({ text, onUpdate }) => {
       prompt = text
-      const route = declared[0]?.env.find(item => item.name === 'DSH_MCP_ROUTE')?.value
+      const route = declared[0]?.headers.find(item => item.name === 'X-DSH-Route')?.value
       const binding = bindings.mock.calls.find(call => call.arguments[0] === route)
       assert.equal(binding && services.bridgeSteps.resolve(binding.arguments[1])?.agent.session.id, sessionId)
       const ask = (name: string) => approval?.({
@@ -582,7 +582,8 @@ test('ACP service wires the same session key through the lease and prompt, descr
   assert.match(prompt, new RegExp(`MCP server ${expectedServer}\\b`))
   assert.equal(declared.length, 1)
   assert.equal(declared[0]?.name, expectedServer)
-  assert.equal(declared[0]?.env.find(item => item.name === 'DSH_MCP_SERVER_KEY')?.value, expectedServer)
+  assert.equal(declared[0]?.type, 'http')
+  assert.equal(declared[0]?.headers.find(item => item.name === 'X-DSH-Server-Key')?.value, expectedServer)
   assert.deepEqual(decisions, [{ outcome: 'selected', optionId: 'once' }, { outcome: 'selected', optionId: 'deny' }])
   assert.deepEqual(reviewed, [`mcp_${otherServer}_send_message`])
   assert.equal(envCacheFile, cacheFile)
