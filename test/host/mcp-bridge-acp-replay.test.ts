@@ -59,6 +59,15 @@ async function setup(t: TestContext, disposeBeforeBinding = false) {
   const server = acpSessionServer(bridge, agent.session.id, owner)!
   const headers = Object.fromEntries(server.headers.map(e => [e.name, e.value]))
   const route = headers['X-DSH-Route']!
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DSH_MCP_URL: bridge.url,
+    DSH_MCP_TOKEN: bridge.token,
+    DSH_MCP_ROUTE: route,
+    DSH_MCP_SERVER_KEY: server.name,
+    DSH_MCP_SESSION: agent.session.id,
+    DSH_MCP_STEP_WAIT_MS: '0',
+  }
   if (disposeBeforeBinding) assert.equal(steps.resolve(token), undefined)
   const unbind = bindAcpTurn(bridge, owner, token, () => true)(route, token)
   t.after(async () => { unbind(); finish(); lease.close(); turn.abort(); await bridge.close() })

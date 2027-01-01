@@ -120,7 +120,7 @@ function serveSse(req: IncomingMessage, res: ServerResponse, toolChanges: ToolCh
     try {
       if (!res.writableEnded) res.end()
     } catch {
-      // socket already closed
+      return
     }
   })
 }

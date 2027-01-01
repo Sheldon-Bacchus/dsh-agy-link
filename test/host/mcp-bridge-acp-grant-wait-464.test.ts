@@ -47,6 +47,15 @@ test('issue #464: grant-pinned ACP bridge bridges multi-second same-turn replay 
   assert.equal(server.type, 'http')
   assert.equal(headers['X-DSH-Session'], agent.session.id)
   const route = headers['X-DSH-Route']!
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DSH_MCP_URL: bridge.url,
+    DSH_MCP_TOKEN: bridge.token,
+    DSH_MCP_ROUTE: route,
+    DSH_MCP_SERVER_KEY: server.name,
+    DSH_MCP_SESSION: agent.session.id,
+    DSH_MCP_STEP_WAIT_MS: '0',
+  }
   const unbind = bindAcpTurn(bridge, owner, token, () => true)(route, token)
 
   const rebindSameTurn = () => {
