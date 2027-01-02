@@ -1,7 +1,9 @@
 import { registerDomHooks } from '../helpers/client-dom-harness.ts'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 import {
 	createSealedToolArgs,
 	foldPtcLiveEvent,
@@ -458,4 +460,127 @@ test('new projection sources stay free of console logging, turn tails and argume
 	}
 	assert.equal(/arguments/.test(extract), false)
 	assert.equal(/JSON\.stringify/.test(extract), false)
+})
+
+test('a materialized chat node is hidden instead of withdrawn when a native root arrives', () => {
+	const { build } = definition()
+	const dispatch = dispatchEv('tool/ptc-dispatch-start', 10, 1000, { name: 'read', arguments: { file_path: 'E:/repo/a.ts' } })
+	const visible = build({ key: 'k7', id: ROOT, state: foldAll([dispatch]), start: { location: STEP_OPEN } })
+	assert.equal(visible?.visibility, 'visible')
+	const current = new Map<string, Record<string, unknown> | null>([['chat', visible]])
+	const nativeCall = foldAll([dispatch, { type: 'tool/call', seq: 9, time: 990, data: { callId: ROOT } }])
+	const hidden = build({ key: 'k7', id: ROOT, state: nativeCall, start: { location: STEP_OPEN }, current })
+	assert.equal(hidden?.key, visible?.key)
+	assert.equal(hidden?.id, ROOT)
+	assert.equal(hidden?.kind, 'tool-call')
+	assert.equal(hidden?.visibility, 'hidden')
+	assert.equal(hidden?.anchorSeq, visible?.anchorSeq)
+	assert.deepEqual(hidden?.location, STEP_OPEN)
+	assert.deepEqual(hidden?.data, visible?.data)
+	assert.equal(build({ key: 'k7', id: ROOT, state: nativeCall, start: { location: STEP_OPEN }, current: new Map([['chat', hidden]]) }), hidden)
+	assert.equal(build({ key: 'k7', id: ROOT, state: nativeCall, start: { location: STEP_OPEN } }), null)
+	const cleared = build({ key: 'k7', id: ROOT, state: foldAll([]), start: { location: STEP_OPEN }, current })
+	assert.equal(cleared?.key, visible?.key)
+	assert.equal(cleared?.visibility, 'hidden')
+})
+
+test('a settled PTC root inherits isError from any failed child call', () => {
+	const { build } = definition()
+	const readStart = dispatchEv('tool/ptc-dispatch-start', 10, 1000, { name: 'read', arguments: { file_path: 'E:/repo/a.ts' } })
+	const readEnd = dispatchEv('tool/ptc-dispatch', 11, 1010, { name: 'read', isError: false, content: [] })
+	const clean = nodeRoot(build({ key: 'k8', id: ROOT, state: foldAll([readStart, readEnd]), start: { location: STEP_OPEN } }))
+	assert.equal(clean.kind, 'tool-result')
+	assert.equal(clean.isError, false)
+	const globStart = dispatchEv('tool/ptc-dispatch-start', 12, 1020, { subCallId: SUB_GLOB, name: 'glob', arguments: { pattern: '**/*.ts' } })
+	const globEnd = dispatchEv('tool/ptc-dispatch', 13, 1030, { subCallId: SUB_GLOB, name: 'glob', isError: true, content: [] })
+	const failed = nodeRoot(build({ key: 'k8', id: ROOT, state: foldAll([readStart, readEnd, globStart, globEnd]), start: { location: STEP_OPEN } }))
+	assert.equal(failed.kind, 'tool-result')
+	assert.equal(failed.isError, true)
+	assert.equal(subCallsOf(failed).length, 2)
+	const pending = nodeRoot(build({ key: 'k8', id: ROOT, state: foldAll([readStart, readEnd, globStart]), start: { location: STEP_OPEN } }))
+	assert.equal(pending.phase, 'start')
+	assert.equal(pending.isError, undefined)
+})
+
+interface ConversationAssemblerLike {
+	replaceWindow(entries: ReadonlyArray<{ event: unknown }>, hasMore: boolean): void
+	activateTarget(target: string): void
+	prepend(entries: ReadonlyArray<{ event: unknown }>, hasMore: boolean): void
+	append(entry: { event: unknown }): void
+	flush(): void
+}
+
+interface ConversationLibLike {
+	ConversationEventRegistry: new (ctx: unknown) => { register(definition: unknown): () => void }
+	ConversationNodeAssembler: new (events: unknown, views: unknown) => ConversationAssemblerLike
+}
+
+const STUB_KEYS = 'memo createContext useState useEffect useMemo useRef useCallback useSyncExternalStore forwardRef Fragment Component createElement default z string object number boolean array optional literal enum union record any unknown date null undefined parse safeParse coerce describe refine transform pipe min max length regex email url uuid int positive nonnegative nonempty nullish catch strict strip passthrough extend merge pick omit partial required nullable brand spa lazy function preprocess effects superRefine discriminatedUnion intersection tuple map set promise instanceof nativeEnum bigint symbol never void nan'.split(' ')
+
+function loadConversationLib(): ConversationLibLike | undefined {
+	const install = process.env.DSH_INSTALL_DIR
+	const candidates = [process.env.DSH_UI_CONVERSATION_CLIENT, install === undefined ? undefined : path.resolve(install, '..', 'dsh-client-ui-conversation', 'lib', 'client.js')]
+	const file = candidates.find((candidate): candidate is string => candidate !== undefined && fs.existsSync(candidate))
+	if (file === undefined) return undefined
+	type Loaded = { factory?: (req: (name: string) => unknown) => Record<string, unknown> }
+	let loaded: Loaded | undefined
+	let stub: unknown
+	const makeStub = (): unknown => {
+		if (stub !== undefined) return stub
+		stub = new Proxy(function () {}, {
+			get: (_target, prop) => (prop === Symbol.toPrimitive ? () => '[stub]' : prop === 'then' ? undefined : makeStub()),
+			apply: () => makeStub(),
+			construct: () => makeStub() as object,
+		})
+		return stub
+	}
+	const makeModule = (): unknown => {
+		const base: Record<string, unknown> = Object.create(null)
+		for (const key of STUB_KEYS) base[key] = makeStub()
+		return new Proxy(base, { get: (target, prop) => (typeof prop === 'string' && prop in target ? target[prop] : prop === 'then' ? undefined : makeStub()), has: () => true })
+	}
+	const sandbox: Record<string, unknown> = {
+		window: { __ModuleLoader__: { load(spec: Loaded) { loaded = spec } } },
+		console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, URL, TextEncoder, TextDecoder,
+		document: new Proxy({}, { get: () => () => makeStub() }),
+		navigator: {}, requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0), cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+	}
+	sandbox.globalThis = sandbox
+	vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: 'dsh-client-ui-conversation.client.js' })
+	return loaded?.factory?.(() => makeModule()) as ConversationLibLike | undefined
+}
+
+test('real DSH assembler replay prepends a native tool/call and appends a tool/result without withdrawing the card', (t) => {
+	const lib = loadConversationLib()
+	if (lib === undefined) {
+		t.skip('DSH client conversation bundle unavailable (set DSH_INSTALL_DIR); contract assertions above still cover the hide path')
+		return
+	}
+	const replay = (later: (assembler: ConversationAssemblerLike) => void): Array<Record<string, unknown>> => {
+		const ctx = { effect(fn: () => (() => void) | void) { const cleanup = fn(); return () => cleanup?.() } }
+		const events = new lib.ConversationEventRegistry(ctx)
+		events.register(ptcLiveDefinition())
+		const snapshots: Array<Record<string, unknown>> = []
+		const create = () => ({
+			replace: ({ nodes }: { nodes: Array<Record<string, unknown>> }) => { snapshots.push(...nodes); return { nodes } },
+			apply: ({ upserts }: { upserts: Array<Record<string, unknown>> }) => { snapshots.push(...upserts); return { upserts } },
+		})
+		const assembler = new lib.ConversationNodeAssembler(events, { entries: () => [{ target: 'chat', create }] })
+		const turnStart = { type: 'turn/start', seq: 1, time: 1, data: { turn: 2 } }
+		const stepStart = { type: 'step/start', seq: 2, time: 2, data: { turn: 2, step: 3 } }
+		const first = dispatchEv('tool/ptc-dispatch-start', 10, 1000, { name: 'read', arguments: { file_path: 'E:/repo/a.ts' } })
+		const second = dispatchEv('tool/ptc-dispatch-start', 11, 1010, { subCallId: SUB_GLOB, name: 'glob', arguments: { pattern: '*.ts' } })
+		assembler.replaceWindow([turnStart, stepStart, first, second].map((event) => ({ event })), false)
+		assembler.activateTarget('chat')
+		assert.equal(snapshots[0]?.visibility, 'visible')
+		later(assembler)
+		assembler.flush()
+		return snapshots
+	}
+	const prepended = replay((assembler) => assembler.prepend([{ event: { type: 'tool/call', seq: 5, time: 5, data: { callId: ROOT } } }], false))
+	assert.equal(prepended[prepended.length - 1]?.visibility, 'hidden')
+	assert.equal(prepended[prepended.length - 1]?.key, prepended[0]?.key)
+	const appended = replay((assembler) => assembler.append({ event: { type: 'tool/result', seq: 20, time: 20, data: { message: { source: { callId: ROOT } } } } }))
+	assert.equal(appended[appended.length - 1]?.visibility, 'hidden')
+	assert.equal(appended[appended.length - 1]?.key, appended[0]?.key)
 })
