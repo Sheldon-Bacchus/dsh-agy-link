@@ -106,24 +106,28 @@ const PTC_ESCALATION_SCHEMA_FIELDS = {
   ),
 } as const
 
+function hasCanonicalEscalationFields(parameters: Record<string, unknown>): boolean {
+  const raw: unknown = parameters
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false
+  const properties = parameters.properties
+  if (parameters.type !== 'object' || typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+    return false
+  }
+  const propRecord = properties as Record<string, unknown>
+  return Object.values(PTC_ESCALATION_SCHEMA_FIELDS).some(expected =>
+    isDeepStrictEqual(propRecord.sandbox_permissions, expected.sandbox_permissions)
+    && isDeepStrictEqual(propRecord.justification, expected.justification),
+  )
+}
+
 /**
  * Align with DSH 0.4 `projectBindingSchema` confinement: drop the canonical
  * per-call escalation pair when a confined PTC runtime hides those fields.
  * Unrelated `sandbox_permissions`/`justification` properties are preserved.
  */
 export function omitSandboxParameters(parameters: Record<string, unknown>): Record<string, unknown> {
-  const raw: unknown = parameters
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return parameters
-  const properties = parameters.properties
-  if (parameters.type !== 'object' || typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
-    return parameters
-  }
-  const propRecord = properties as Record<string, unknown>
-  const matches = Object.values(PTC_ESCALATION_SCHEMA_FIELDS).some(expected =>
-    isDeepStrictEqual(propRecord.sandbox_permissions, expected.sandbox_permissions)
-    && isDeepStrictEqual(propRecord.justification, expected.justification),
-  )
-  if (!matches) return parameters
+  if (!hasCanonicalEscalationFields(parameters)) return parameters
+  const propRecord = parameters.properties as Record<string, unknown>
   const nextProperties = { ...propRecord }
   delete nextProperties.sandbox_permissions
   delete nextProperties.justification
@@ -177,6 +181,7 @@ function projectPinnedSchema(tool: PtcStepSchemas[number], confine: boolean): Pt
 interface PtcBindingState {
   readonly pinned: readonly string[]
   readonly schemas: PtcStepSchemas
+  readonly strippedEscalationTools: ReadonlySet<string>
 }
 
 function ptcBindingState(step: PtcStepLike, svc: PtcToolsServiceView): PtcBindingState | undefined {
@@ -199,15 +204,23 @@ function ptcBindingState(step: PtcStepLike, svc: PtcToolsServiceView): PtcBindin
     const named = pinned.filter((tool): tool is PtcStepSchemas[number] =>
       typeof tool?.name === 'string' && tool.name !== '' && tool.name !== 'run_code')
     const confine = ptcConfines(root, svc)
+    const kept = named.filter(tool => current.get(tool.name) === tool)
     return {
       pinned: named.map(tool => tool.name),
-      schemas: named
-        .filter(tool => current.get(tool.name) === tool)
-        .map(tool => projectPinnedSchema(tool, confine)),
+      schemas: kept.map(tool => projectPinnedSchema(tool, confine)),
+      strippedEscalationTools: new Set(
+        confine ? kept.filter(tool => hasCanonicalEscalationFields(tool.parameters)).map(tool => tool.name) : [],
+      ),
     }
   } catch {
     return undefined
   }
+}
+
+/** Pinned bindings whose canonical escalation pair was hidden by confined projection. */
+export function strippedEscalationTools(step: PtcStepLike, svc: PtcToolsServiceView): ReadonlySet<string> {
+  if (!isPtcRootMode(step, svc)) return new Set()
+  return ptcBindingState(step, svc)?.strippedEscalationTools ?? new Set()
 }
 
 function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
@@ -402,18 +415,33 @@ export function buildPtcCallProgram(
   return { code, description: 'mcp-bridge: ' + targetName }
 }
 
+export function hasConfinedEscalationArgs(args: unknown): boolean {
+  return args !== null && typeof args === 'object' && !Array.isArray(args)
+    && (Object.hasOwn(args, 'sandbox_permissions') || Object.hasOwn(args, 'justification'))
+}
+
+function stripConfinedEscalationArgs(args: unknown): unknown {
+  if (!hasConfinedEscalationArgs(args)) return args
+  const next = { ...(args as Record<string, unknown>) }
+  delete next.sandbox_permissions
+  delete next.justification
+  return next
+}
+
 export function resolveBridgeCallTarget(
   step: PtcStepLike | undefined,
   targetName: string,
   targetArgs: unknown,
+  stripEscalationArgs = false,
 ): { name: string; args: unknown } {
+  const args = stripEscalationArgs ? stripConfinedEscalationArgs(targetArgs) : targetArgs
   if (!step || targetName === 'run_code' || !isPtcCollapsedSchemas(step.schemas)) {
-    return { name: targetName, args: targetArgs ?? {} }
+    return { name: targetName, args: args ?? {} }
   }
   const runCodeDesc = step.schemas.find(t => t.name === 'run_code')?.description ?? ''
   return {
     name: 'run_code',
-    args: buildPtcCallProgram(targetName, targetArgs, runCodeDesc),
+    args: buildPtcCallProgram(targetName, args, runCodeDesc),
   }
 }
 
