@@ -6,10 +6,12 @@ import { test } from 'node:test'
 
 import {
   buildPtcCallProgram,
+  hasConfinedEscalationArgs,
   omitSandboxParameters,
   registryGap,
   resolveBridgeCallTarget,
   resolveStepSchemas,
+  strippedEscalationTools,
 } from '../../src/host/mcp-ptc.ts'
 import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
 
@@ -215,6 +217,110 @@ test('confined projection strips auto-granted command and operation variants and
       additionalProperties: false,
     })
   }
+})
+
+test('confined escalation tracking is limited to canonical pairs, and own-key detection ignores inherited keys', () => {
+  const confined = makeFixture({ runtime: { sandboxMode: 'workspace-write' }, readParameters: escalatedReadParameters })
+  assert.deepEqual([...strippedEscalationTools(confined.step as never, confined.svc as never)], ['read'])
+
+  const unconfined = makeFixture({ runtime: { sandboxMode: undefined }, readParameters: escalatedReadParameters })
+  assert.equal(strippedEscalationTools(unconfined.step as never, unconfined.svc as never).size, 0)
+
+  const custom = makeFixture({
+    runtime: { sandboxMode: 'workspace-write' },
+    readParameters: {
+      type: 'object',
+      properties: {
+        sandbox_permissions: { type: 'string', description: 'custom sandbox mode' },
+        justification: { type: 'string', description: 'custom note' },
+      },
+    },
+  })
+  assert.equal(strippedEscalationTools(custom.step as never, custom.svc as never).size, 0)
+
+  assert.equal(hasConfinedEscalationArgs({ justification: 'own key' }), true)
+  assert.equal(hasConfinedEscalationArgs(Object.create({ justification: 'inherited' })), false)
+})
+
+test('resolveBridgeCallTarget strips confined escalation args only when told to', () => {
+  const f = makeFixture({ runtime: { sandboxMode: 'workspace-write' }, readParameters: escalatedReadParameters })
+  const args = { path: 'a.txt', sandbox_permissions: 'workspace-write', justification: 'need wider access' }
+
+  const kept = resolveBridgeCallTarget(f.step as never, 'read', args)
+  assert.match((kept.args as { code: string }).code, /sandbox_permissions/)
+  assert.match((kept.args as { code: string }).code, /justification/)
+
+  const stripped = resolveBridgeCallTarget(f.step as never, 'read', args, true)
+  const code = (stripped.args as { code: string }).code
+  assert.match(code, /a\.txt/)
+  assert.doesNotMatch(code, /sandbox_permissions|justification/)
+})
+
+async function callPinnedBridge(f: ReturnType<typeof makeFixture>, args: Record<string, unknown>) {
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => 'read',
+    resolveStep: token => token === 'route-pinned' ? f.step as never : undefined,
+    tools: () => f.svc as never,
+  })
+  try {
+    const res = await fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'route-pinned' },
+      body: JSON.stringify({ dshName: 'read', arguments: args }),
+    })
+    const text = await res.text()
+    let body: unknown = text
+    try { body = JSON.parse(text) } catch { /* non-JSON success body */ }
+    return { status: res.status, body }
+  } finally {
+    await bridge.close()
+  }
+}
+
+test('confined bridge rejects forced canonical escalation args before dispatch', async () => {
+  for (const forced of [
+    { sandbox_permissions: 'workspace-write' },
+    { justification: 'need wider access' },
+    { sandbox_permissions: 'workspace-write', justification: 'need wider access' },
+  ]) {
+    const f = makeFixture({ runtime: { sandboxMode: 'workspace-write' }, readParameters: escalatedReadParameters })
+    const res = await callPinnedBridge(f, { path: 'a.txt', ...forced })
+    assert.equal(res.status, 400)
+    assert.deepEqual(res.body, { error: 'confined escalation arguments are not allowed' })
+    assert.equal(f.calls.length, 0)
+  }
+})
+
+test('bridge keeps custom same-named fields confined and canonical fields unconfined', async () => {
+  const custom = makeFixture({
+    runtime: { sandboxMode: 'workspace-write' },
+    readParameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        sandbox_permissions: { type: 'string', description: 'custom sandbox mode' },
+        justification: { type: 'string', description: 'custom note' },
+      },
+    },
+  })
+  const customArgs = { path: 'a.txt', sandbox_permissions: 'custom', justification: 'custom' }
+  const customRes = await callPinnedBridge(custom, customArgs)
+  assert.equal(customRes.status, 200)
+  assert.equal(custom.calls.length, 1)
+  const customCode = (JSON.parse(custom.calls[0]!.calls[0]!.arguments) as { code: string }).code
+  assert.match(customCode, /sandbox_permissions\\":\\"custom/)
+  assert.match(customCode, /justification\\":\\"custom/)
+
+  const unconfined = makeFixture({ runtime: { sandboxMode: undefined }, readParameters: escalatedReadParameters })
+  const unconfinedRes = await callPinnedBridge(unconfined, {
+    path: 'a.txt', sandbox_permissions: 'workspace-write', justification: 'need wider access',
+  })
+  assert.equal(unconfinedRes.status, 200)
+  assert.equal(unconfined.calls.length, 1)
+  const unconfinedCode = (JSON.parse(unconfined.calls[0]!.calls[0]!.arguments) as { code: string }).code
+  assert.match(unconfinedCode, /sandbox_permissions\\":\\"workspace-write/)
+  assert.match(unconfinedCode, /justification\\":\\"need wider access/)
 })
 
 test('bridge applies policy after pinned expansion and rejects raw run_code', async t => {
