@@ -22,6 +22,7 @@ import { installTranslationUi } from './translate.ts';
 import { installAcpCards } from './acp-notice.ts';
 import { installBtwUi } from './btw.ts';
 import { installAgySlashUi } from './slash-commands.ts';
+import { installPtcLiveNodes } from './ptc-live.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
 import { installSettingsNavIcon } from './icons.ts';
@@ -128,7 +129,9 @@ function mountConversationCards(ctx: ClientContext): () => void {
 		try { disposeBtw = installBtwUi(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] btw UI unavailable:', e); }
 		let disposeSlash = () => {};
 		try { disposeSlash = installAgySlashUi(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] slash UI unavailable:', e); }
-		return () => { disposeSlash(); disposeBtw(); disposeAcp(); dispose(); };
+		let disposePtc = () => {};
+		try { disposePtc = installPtcLiveNodes(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] PTC live nodes unavailable:', e); }
+		return () => { disposePtc(); disposeSlash(); disposeBtw(); disposeAcp(); dispose(); };
 	} catch (e) {
 		console.warn('[dsh-agy-link] translation UI unavailable:', e);
 		return () => {};
