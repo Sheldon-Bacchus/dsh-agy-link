@@ -273,15 +273,15 @@ test('definitions register once uiConversation is provided after the client appl
   }
   loadPlugin().plugin.apply(ctx)
   assert.deepEqual(registered, [], 'nothing can register before the service exists')
-  assert.equal(pending.length, 2, 'translation and ACP definitions both wait for uiConversation')
+  assert.equal(pending.length, 3, 'translation, ACP and PTC definitions all wait for uiConversation')
 
   provided = true
   for (const apply of pending) apply(scope)
-  assert.deepEqual(registered.sort(), ['agy-acp-notice', 'agy-acp-report', 'agy-translation'])
+  assert.deepEqual(registered.sort(), ['agy-acp-notice', 'agy-acp-report', 'agy-ptc-live', 'agy-translation'])
 
   // The service going away disposes the scope effects, which must unregister.
   for (const dispose of scopeEffects) dispose()
-  assert.deepEqual(unregistered.sort(), ['agy-acp-notice', 'agy-acp-report', 'agy-translation'])
+  assert.deepEqual(unregistered.sort(), ['agy-acp-notice', 'agy-acp-report', 'agy-ptc-live', 'agy-translation'])
 })
 
 test('definition projects the record into a node anchored at the reply', () => {
