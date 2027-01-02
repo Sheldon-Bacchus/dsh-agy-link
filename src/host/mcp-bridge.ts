@@ -17,7 +17,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools, type McpToolReport } from './mcp-schema.ts'
-import { hostToolSchemas, registryGap, resolveStepSchemas, type BridgeImageReader, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import {
+  hasConfinedEscalationArgs,
+  hostToolSchemas,
+  isPtcRootMode,
+  registryGap,
+  resolveStepSchemas,
+  strippedEscalationTools,
+  type BridgeImageReader,
+  type PtcStepSchemas,
+  type PtcToolsServiceView,
+} from './mcp-ptc.ts'
 import { parseMcpEagerTools } from './mcp-toolbox.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, reconcileBridgeRestores, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
@@ -269,7 +279,9 @@ async function handleBridgeCallRoute(
   }
   const svc = opts.tools()
   if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
-  if (dshName === '' || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step)) return sendJson(res, 400, { error: 'bad tool name' })
+  if (dshName === '' || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && (!step || isPtcRootMode(step, svc)))) {
+    return sendJson(res, 400, { error: 'bad tool name' })
+  }
   const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk(opts) ? opts.userQuestions?.() : undefined
   const stepSchemas = step ? resolveStepSchemas(step, svc) : []
   if (noStep || (originalAgent && originalAgent !== step?.agent) || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
@@ -283,6 +295,11 @@ async function handleBridgeCallRoute(
   if (!allows(dshName)) {
     audit('denied: bridge scope or allowlist')
     return sendJson(res, 403, { error: 'tool not allowed' })
+  }
+  const strippedEscalation = step && isPtcRootMode(step, svc) ? strippedEscalationTools(step, svc) : undefined
+  if (strippedEscalation?.has(dshName) && hasConfinedEscalationArgs(parsed.arguments)) {
+    audit('denied: confined escalation arguments')
+    return sendJson(res, 400, { error: 'confined escalation arguments are not allowed' })
   }
   try {
     const agent = step?.agent ?? await resolveSessionAgent(req, opts.resolveAgent)

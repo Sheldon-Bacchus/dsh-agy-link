@@ -1,6 +1,7 @@
 // PTC entry selection and dispatch for the reverse MCP bridge. Legacy DSH
 // exposes bindings through a filtered toolSet. Registry-based DSH exposes
-// run_code alone and authorizes its nested calls against the captured step.
+// run_code alone; only the step-pinned inner bindings may cross the bridge.
+import { isDeepStrictEqual } from 'node:util'
 import type { MediaRefLike } from '../common/media-types.ts'
 
 export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown>; _meta?: Record<string, unknown> }>
@@ -9,16 +10,34 @@ export interface PtcStepToolSet {
   view(scope?: unknown): ReadonlyMap<string, unknown>
 }
 
+interface PtcStepToolSelection {
+  declares?(entry: { name: string }): boolean
+}
+
 export interface PtcStepLike {
   agent: unknown
-  toolStep?: object
+  toolStep?: PtcStepToolSelection
   toolSet: PtcStepToolSet
   schemas: PtcStepSchemas
+}
+
+interface PtcRuntimeLike {
+  readonly sandboxMode?: unknown
+}
+
+interface PtcRootLike {
+  bindings?(scope?: unknown, toolStep?: unknown): unknown
+  declaredBy?(toolStep?: unknown): unknown
+  options?: { readonly runtime?: PtcRuntimeLike }
+  runtime?: PtcRuntimeLike
+  ctx?: { get?(name: string): unknown }
 }
 
 export interface PtcToolsServiceView {
   schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
   getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+  selectBaseRoot?(scope?: unknown): unknown
+  ctx?: { get?(name: string): unknown }
 }
 
 /** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
@@ -34,6 +53,176 @@ export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | und
   return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
+export function isPtcRootMode(step: PtcStepLike, svc: PtcToolsServiceView | undefined): boolean {
+  return Boolean(step.toolStep) && isPtcCollapsedSchemas(step.schemas) && typeof svc?.selectBaseRoot === 'function'
+}
+
+const PTC_ESCALATION_TARGETS = ['workspace-write', 'danger-full-access'] as const
+
+function sandboxPermissionsDescription(subject: string, autoGranted = false): string {
+  const outcome = autoGranted ? 'approval is auto-granted.' : 'the retry asks the user for approval.'
+  return `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; ${outcome}`
+}
+
+function sandboxJustificationDescription(subject: string): string {
+  return `Required with sandbox_permissions: one sentence for the user explaining why this exact ${subject} needs the wider access. Use the language of the user\u2019s current request.`
+}
+
+function escalationPair(permissions: string, justification: string): {
+  sandbox_permissions: { type: string; enum: string[]; description: string }
+  justification: { type: string; description: string }
+} {
+  return {
+    sandbox_permissions: { type: 'string', enum: [...PTC_ESCALATION_TARGETS], description: permissions },
+    justification: { type: 'string', description: justification },
+  }
+}
+
+// Mirrors @deepseek-ai/dsh-sandbox ESCALATION_SCHEMA_FIELDS. The bridge must
+// not depend on another host package at runtime, so the canonical shapes are
+// kept locally and compared structurally. Deployed DSH 0.4 builds also rewrite
+// the command/operation permission-detail suffix to "approval is auto-granted.",
+// so both observed canonical variants are matched exactly.
+const PTC_ESCALATION_SCHEMA_FIELDS = {
+  command: escalationPair(
+    sandboxPermissionsDescription('command'),
+    sandboxJustificationDescription('command'),
+  ),
+  commandAutoGranted: escalationPair(
+    sandboxPermissionsDescription('command', true),
+    sandboxJustificationDescription('command'),
+  ),
+  operation: escalationPair(
+    sandboxPermissionsDescription('operation'),
+    sandboxJustificationDescription('file operation'),
+  ),
+  operationAutoGranted: escalationPair(
+    sandboxPermissionsDescription('operation', true),
+    sandboxJustificationDescription('file operation'),
+  ),
+  program: escalationPair(
+    'Wider sandbox mode for this complete program execution; requires justification and approval.',
+    'Reason this complete program needs wider access, shown to the user for approval. Use the language of the user\u2019s current request.',
+  ),
+} as const
+
+function hasCanonicalEscalationFields(parameters: Record<string, unknown>): boolean {
+  const raw: unknown = parameters
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false
+  const properties = parameters.properties
+  if (parameters.type !== 'object' || typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+    return false
+  }
+  const propRecord = properties as Record<string, unknown>
+  return Object.values(PTC_ESCALATION_SCHEMA_FIELDS).some(expected =>
+    isDeepStrictEqual(propRecord.sandbox_permissions, expected.sandbox_permissions)
+    && isDeepStrictEqual(propRecord.justification, expected.justification),
+  )
+}
+
+/**
+ * Align with DSH 0.4 `projectBindingSchema` confinement: drop the canonical
+ * per-call escalation pair when a confined PTC runtime hides those fields.
+ * Unrelated `sandbox_permissions`/`justification` properties are preserved.
+ */
+export function omitSandboxParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+  if (!hasCanonicalEscalationFields(parameters)) return parameters
+  const propRecord = parameters.properties as Record<string, unknown>
+  const nextProperties = { ...propRecord }
+  delete nextProperties.sandbox_permissions
+  delete nextProperties.justification
+  const nextRequired = Array.isArray(parameters.required)
+    ? (parameters.required as string[]).filter(name => name !== 'sandbox_permissions' && name !== 'justification')
+    : undefined
+  const next: Record<string, unknown> = { ...parameters, properties: nextProperties }
+  if (nextRequired !== undefined && nextRequired.length > 0) next.required = nextRequired
+  else delete next.required
+  return next
+}
+
+function ptcRuntime(root: PtcRootLike, svc: PtcToolsServiceView | undefined): PtcRuntimeLike | undefined {
+  const direct = root.options?.runtime ?? root.runtime
+  if (direct && typeof direct === 'object') return direct
+  for (const owner of [root, svc]) {
+    const ctx = owner && typeof owner === 'object' ? owner.ctx : undefined
+    if (typeof ctx?.get !== 'function') continue
+    try {
+      const runtime = ctx.get.call(ctx, 'ptcRuntime')
+      if (runtime && typeof runtime === 'object') return runtime as PtcRuntimeLike
+    } catch {
+      // The runtime service is absent in synthetic hosts/tests.
+      continue
+    }
+  }
+  return undefined
+}
+
+function ptcConfines(root: PtcRootLike, svc: PtcToolsServiceView | undefined): boolean {
+  const runtime = ptcRuntime(root, svc)
+  // No discoverable runtime means no proof this surface is unconfined.
+  if (!runtime) return true
+  try {
+    return runtime.sandboxMode !== undefined
+  } catch {
+    return true
+  }
+}
+
+function projectPinnedSchema(tool: PtcStepSchemas[number], confine: boolean): PtcStepSchemas[number] {
+  const projected: PtcStepSchemas[number] = {
+    name: tool.name,
+    description: tool.description,
+    parameters: confine ? omitSandboxParameters(tool.parameters) : tool.parameters,
+  }
+  if (tool._meta) projected._meta = tool._meta
+  return projected
+}
+
+interface PtcBindingState {
+  readonly pinned: readonly string[]
+  readonly schemas: PtcStepSchemas
+  readonly strippedEscalationTools: ReadonlySet<string>
+}
+
+function ptcBindingState(step: PtcStepLike, svc: PtcToolsServiceView): PtcBindingState | undefined {
+  if (!step.toolStep || !isPtcCollapsedSchemas(step.schemas) || typeof svc.selectBaseRoot !== 'function') return undefined
+  try {
+    const root = svc.selectBaseRoot(step.agent) as PtcRootLike | undefined
+    if (!root || typeof root.bindings !== 'function' || typeof root.declaredBy !== 'function') return undefined
+    if (root.declaredBy(step.toolStep) !== true) return undefined
+    // A PTC root entry may be wrapped by a new host registry generation. The
+    // captured step must still declare the exact live run_code wrapper; binding
+    // declaredBy/origin lineage alone would accept the stale wrapper.
+    const liveOuter = svc.getAll?.(step.agent)?.find(tool => tool?.name === 'run_code')
+    if (!liveOuter || step.toolStep.declares?.(liveOuter) !== true) return undefined
+    if (step.toolSet.view(step.agent).get('run_code') !== liveOuter) return undefined
+
+    const pinned = root.bindings(step.agent, step.toolStep)
+    const live = root.bindings(step.agent)
+    if (!Array.isArray(pinned) || !Array.isArray(live)) return undefined
+    const current = new Map(live.map(tool => [tool?.name, tool]))
+    const named = pinned.filter((tool): tool is PtcStepSchemas[number] =>
+      typeof tool?.name === 'string' && tool.name !== '' && tool.name !== 'run_code')
+    const confine = ptcConfines(root, svc)
+    const kept = named.filter(tool => current.get(tool.name) === tool)
+    return {
+      pinned: named.map(tool => tool.name),
+      schemas: kept.map(tool => projectPinnedSchema(tool, confine)),
+      strippedEscalationTools: new Set(
+        confine ? kept.filter(tool => hasCanonicalEscalationFields(tool.parameters)).map(tool => tool.name) : [],
+      ),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Pinned bindings whose canonical escalation pair was hidden by confined projection. */
+export function strippedEscalationTools(step: PtcStepLike, svc: PtcToolsServiceView): ReadonlySet<string> {
+  if (!isPtcRootMode(step, svc)) return new Set()
+  return ptcBindingState(step, svc)?.strippedEscalationTools ?? new Set()
+}
+
 function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
   const pinned = step.toolSet.view(step.agent)
   const live = new Map(getAll(step.agent).map(entry => [entry.name, entry]))
@@ -45,6 +234,12 @@ function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServ
 
 /** A replacement needs a new step. An intentionally filtered catalog does not. */
 export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  if (isPtcRootMode(step, svc)) {
+    const state = ptcBindingState(step, svc)
+    if (!state) return true
+    if (target === undefined) return !state.schemas.length
+    return state.pinned.includes(target) && !state.schemas.some(tool => tool.name === target)
+  }
   if (!svc.getAll || !step.schemas.length) return false
   const live = liveRegistryEntries(step, svc.getAll.bind(svc))
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
@@ -56,6 +251,7 @@ export function resolveStepSchemas(
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
+  if (isPtcRootMode(step, svc)) return ptcBindingState(step, svc as PtcToolsServiceView)?.schemas ?? []
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }
@@ -207,7 +403,7 @@ export function buildPtcCallProgram(
   targetArgs: unknown,
   runCodeDescription = '',
 ): { code: string; description: string } {
-  const argsJson = JSON.stringify(targetArgs ?? {})
+  const argsJson = JSON.stringify(targetArgs ?? {}) ?? '{}'
   const isPython = /\bpython\b/i.test(runCodeDescription)
   // DSH's default persistent PTC runtime uses `scoped-repl` (`stripTypeScriptTypes`
   // with no wrapping function body) and passes `discardCompletion: true`:
@@ -215,22 +411,37 @@ export function buildPtcCallProgram(
   // so evaluate inside an async IIFE and publish results via `inspect(...)`.
   const code = isPython
     ? `import json\n__r = await getattr(tools, ${JSON.stringify(targetName)})(json.loads(${JSON.stringify(argsJson)}))\nif __r is not None:\n    (inspect if 'inspect' in globals() else print)(__r)`
-    : `await (async () => { const __r = await tools[${JSON.stringify(targetName)}](${argsJson}); if (typeof inspect === "function") { if (__r !== undefined) inspect(__r); } else if (__r !== undefined) { console.log(typeof __r === "string" ? __r : JSON.stringify(__r)); } })();`
+    : `await (async () => { const __r = await tools[${JSON.stringify(targetName)}](JSON.parse(${JSON.stringify(argsJson)})); if (typeof inspect === "function") { if (__r !== undefined) inspect(__r); } else if (__r !== undefined) { console.log(typeof __r === "string" ? __r : JSON.stringify(__r)); } })();`
   return { code, description: 'mcp-bridge: ' + targetName }
+}
+
+export function hasConfinedEscalationArgs(args: unknown): boolean {
+  return args !== null && typeof args === 'object' && !Array.isArray(args)
+    && (Object.hasOwn(args, 'sandbox_permissions') || Object.hasOwn(args, 'justification'))
+}
+
+function stripConfinedEscalationArgs(args: unknown): unknown {
+  if (!hasConfinedEscalationArgs(args)) return args
+  const next = { ...(args as Record<string, unknown>) }
+  delete next.sandbox_permissions
+  delete next.justification
+  return next
 }
 
 export function resolveBridgeCallTarget(
   step: PtcStepLike | undefined,
   targetName: string,
   targetArgs: unknown,
+  stripEscalationArgs = false,
 ): { name: string; args: unknown } {
+  const args = stripEscalationArgs ? stripConfinedEscalationArgs(targetArgs) : targetArgs
   if (!step || targetName === 'run_code' || !isPtcCollapsedSchemas(step.schemas)) {
-    return { name: targetName, args: targetArgs ?? {} }
+    return { name: targetName, args: args ?? {} }
   }
   const runCodeDesc = step.schemas.find(t => t.name === 'run_code')?.description ?? ''
   return {
     name: 'run_code',
-    args: buildPtcCallProgram(targetName, targetArgs, runCodeDesc),
+    args: buildPtcCallProgram(targetName, args, runCodeDesc),
   }
 }
 
