@@ -469,7 +469,7 @@ function virtualRoot(
 			call: { name: PTC_VIRTUAL_ROOT_NAME, argsRaw: EMPTY_ARGS_RAW },
 			callTime: firstStart,
 			content: [],
-			isError: false,
+			isError: tree.entries.some((entry) => entry.isError),
 			subCalls,
 		};
 	}
@@ -508,11 +508,19 @@ interface NodeContextLike {
 	readonly state?: PtcLiveState;
 	readonly start?: { readonly location?: unknown };
 	readonly matches?: ReadonlyArray<{ readonly location?: unknown }>;
+	readonly current?: { get(target: string): Rec | null | undefined };
+}
+
+/** A materialized chat target may never be withdrawn: hide it under the same key instead. */
+function hiddenNode(current: Rec | null | undefined): Rec | null {
+	if (current === null || current === undefined) return null;
+	return current.visibility === 'hidden' ? current : { ...current, visibility: 'hidden' };
 }
 
 function buildLiveNode(context: NodeContextLike): Rec | null {
 	const state = context.state;
-	if (state === undefined || state.nativeRoot || state.order.length === 0) return null;
+	const current = context.current?.get('chat');
+	if (state === undefined || state.nativeRoot || state.order.length === 0) return hiddenNode(current);
 	const location = context.start?.location ?? context.matches?.[0]?.location ?? { kind: 'unresolved' };
 	const interruptedAt = resolveInterruption(location);
 	const { turn, step } = coordinatesOf(location);
